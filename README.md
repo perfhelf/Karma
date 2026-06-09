@@ -41,7 +41,7 @@ Most finance apps are either too simple (manual input only) or too complex (requ
 
 ### 1. Zero Maintenance Architecture (零运维架构)
 Karma runs entirely on the Edge. No servers to patch. No disks to fill up.
-- **Compute**: Vercel Edge Functions (Global CDN Distribution)
+- **Compute**: Cloudflare Pages + Pages Functions (Global Edge Runtime)
 - **Database**: Supabase (PostgreSQL with RLS Security)
 - **Assets**: Cloudflare R2 (AWS S3 Compatible, Zero Egress Fees)
 
@@ -75,7 +75,7 @@ This project is a textbook example of the "Golden Triangle" stack:
 - **Routing**: Vue Router 5
 - **Backend**: Supabase (PostgreSQL, Auth, Edge Functions)
 - **Storage**: Cloudflare R2 (S3 Protocol)
-- **Deployment**: Vercel
+- **Deployment**: Cloudflare Pages
 
 ## 🚀 Getting Started
 
@@ -96,16 +96,17 @@ This project is a textbook example of the "Golden Triangle" stack:
    VITE_SUPABASE_URL=your_supabase_url
    VITE_SUPABASE_ANON_KEY=your_supabase_key
    ADMIN_EMAIL=your_admin_email
-   R2_ACCOUNT_ID=your_r2_id
-   R2_ACCESS_KEY_ID=your_r2_key
-   R2_SECRET_ACCESS_KEY=your_r2_secret
-   R2_BUCKET_NAME=your_bucket_name
    R2_PUBLIC_DOMAIN=your_r2_domain
    ```
 
 4. **Run Development Server**
    ```bash
    npm run dev
+   ```
+
+5. **Deploy to Cloudflare Pages**
+   ```bash
+   npm run cf:deploy
    ```
 
 ## 📄 License

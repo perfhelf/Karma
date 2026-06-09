@@ -70,8 +70,8 @@
 *   **视觉语言**: [TailwindCSS v4](https://tailwindcss.com/) (原子化设计 + Vite 插件)
 *   **路由系统**: [Vue Router 5](https://router.vuejs.org/) (return 模式守卫)
 *   **后端即服务 (BaaS)**: [Supabase](https://supabase.com/)
-*   **对象存储**: [Cloudflare R2](https://www.cloudflare.com/products/r2/) (基于 AWS S3 SDK)
-*   **部署托管**: [Vercel](https://vercel.com/)
+*   **对象存储**: [Cloudflare R2](https://www.cloudflare.com/products/r2/) (Cloudflare Pages R2 绑定)
+*   **部署托管**: [Cloudflare Pages](https://developers.cloudflare.com/pages/)
 
 ---
 
@@ -96,16 +96,17 @@ npm install
 VITE_SUPABASE_URL=your_supabase_url
 VITE_SUPABASE_ANON_KEY=your_supabase_key
 ADMIN_EMAIL=your_admin_email
-R2_ACCOUNT_ID=your_r2_id
-R2_ACCESS_KEY_ID=your_r2_key
-R2_SECRET_ACCESS_KEY=your_r2_secret
-R2_BUCKET_NAME=your_bucket_name
 R2_PUBLIC_DOMAIN=your_r2_domain
 ```
 
 ### 4. 启动观测站
 ```bash
 npm run dev
+```
+
+### 5. 部署到 Cloudflare Pages
+```bash
+npm run cf:deploy
 ```
 
 ---

@@ -1,0 +1,7 @@
+name = "karma"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-06-09"
+
+[[r2_buckets]]
+binding = "IMG_BUCKET"
+bucket_name = "img"
