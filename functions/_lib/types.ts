@@ -16,7 +16,31 @@ export interface AuthedUser {
   role?: string
 }
 
+export interface UserContext {
+  supabase: SupabaseClient
+  user: AuthedUser
+  isAdmin: boolean
+  authorizationExpiresAt: string | null
+}
+
 export interface AdminContext {
   supabase: SupabaseClient
   caller: AuthedUser
+}
+
+export interface AttachmentRecord {
+  key?: string
+  url?: string
+  name?: string
+  type?: string
+}
+
+export interface ExchangeRateRow {
+  currency_code: string
+  usd_per_unit: number
+  rate_to_cny: number
+  source: string
+  source_symbol: string | null
+  market_timestamp: string
+  updated_at: string
 }

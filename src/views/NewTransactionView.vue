@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localDateKeyToIso, todayLocalDateKey } from '../lib/date'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { 
@@ -12,7 +13,9 @@ import {
 import { 
   ledgers, 
   categories, 
-  parentCategories, 
+  parentCategories,
+  currencies,
+  exchangeRates,
   addTransaction
 } from '../stores/data'
 
@@ -27,7 +30,7 @@ const isSubmitting = ref(false)
 const form = ref({
   amount: '',
   currency: 'CNY',
-  date: new Date().toISOString().split('T')[0],
+  date: todayLocalDateKey(),
   categoryId: '',
   subcategoryId: '',
   ledgerId: '',
@@ -84,6 +87,7 @@ function triggerSlotInput(index: number) {
 function handleSlotFileChange(event: Event, index: number) {
   const input = event.target as HTMLInputElement
   if (input.files && input.files[0] && slots.value[index]) {
+    if (input.files[0].size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); input.value = ''; return }
     slots.value[index].file = input.files[0]
     input.value = '' // Reset
   }
@@ -93,6 +97,7 @@ function handleSlotDrop(event: DragEvent, index: number) {
   if (event.dataTransfer?.files && event.dataTransfer.files[0] && slots.value[index]) {
     const file = event.dataTransfer.files[0]
     // Filter type check
+    if (file.size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); return }
     if (file.type.startsWith('image/') || file.type === 'application/pdf') {
        slots.value[index].file = file
     }
@@ -102,6 +107,7 @@ function handleSlotDrop(event: DragEvent, index: number) {
 function handleSlotPaste(event: ClipboardEvent, index: number) {
   if (event.clipboardData && event.clipboardData.files.length > 0 && slots.value[index]) {
     const file = event.clipboardData.files[0]
+    if (file && file.size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); return }
     if (file && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
        event.preventDefault()
        slots.value[index].file = file
@@ -117,8 +123,6 @@ watch(defaultLedger, (newVal) => {
   }
 }, { immediate: true })
 
-const currencies = [{ code: 'CNY' }, { code: 'USD' }, { code: 'EUR' }, { code: 'GBP' }, { code: 'JPY' }, { code: 'HKD' }]
-
 const subcategories = computed(() => {
   if (!form.value.categoryId) return []
   return categories.value.filter(c => c.parent_id === form.value.categoryId)
@@ -129,7 +133,7 @@ watch(() => form.value.categoryId, () => {
 })
 
 async function handleSubmit() {
-  if (!form.value.amount) {
+  if (!form.value.amount || Number(form.value.amount) <= 0) {
     alert('请填写金额')
     return
   }
@@ -150,7 +154,7 @@ async function handleSubmit() {
       currency: form.value.currency,
       type: form.value.type,
       description: form.value.description,
-      transaction_date: form.value.date || new Date().toISOString(),
+      transaction_date: localDateKeyToIso(form.value.date || todayLocalDateKey()),
       files: finalFiles
     })
 
@@ -189,14 +193,14 @@ async function handleSubmit() {
         <div class="flex-1">
           <label class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">金额 *</label>
           <div class="relative">
-             <input v-model="form.amount" type="number" step="0.01" placeholder="0.00" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-2xl font-bold text-gray-900 dark:text-white placeholder-gray-400 outline-hidden focus:ring-2 focus:ring-primary-500" />
+             <input v-model="form.amount" type="number" min="0.01" step="0.01" placeholder="0.00" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-2xl font-bold text-gray-900 dark:text-white placeholder-gray-400 outline-hidden focus:ring-2 focus:ring-primary-500" />
           </div>
         </div>
         <div class="w-32">
           <label class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">币种</label>
           <div class="relative">
             <select v-model="form.currency" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-gray-900 dark:text-white appearance-none cursor-pointer outline-hidden">
-              <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }}</option>
+              <option v-for="c in currencies" :key="c.code" :value="c.code" :disabled="!exchangeRates.some(rate => rate.currency_code === c.code)">{{ c.code }}</option>
             </select>
             <ChevronDown :size="16" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
           </div>

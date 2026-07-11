@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar.vue'
 import { fetchInitialData, resetStore } from './stores/data'
 import { supabase } from './lib/supabase'
 import { useTheme } from './composables/useTheme'
+import { clearKarmaSession, verifyKarmaSession } from './lib/session'
 
 const router = useRouter()
 const route = useRoute()
@@ -20,13 +21,17 @@ onMounted(async () => {
     // Listen for auth changes
     supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {
+        clearKarmaSession()
         resetStore()
         router.push('/login')
       } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-        if (route.path === '/login') {
-           router.push('/')
-        }
-        fetchInitialData()
+        void verifyKarmaSession().then(() => {
+          if (route.path === '/login') router.push('/')
+          return fetchInitialData(true)
+        }).catch(async () => {
+          resetStore()
+          await supabase.auth.signOut({ scope: 'local' })
+        })
       }
     })
 
@@ -38,7 +43,8 @@ onMounted(async () => {
     const { data: { session } } = await Promise.race([sessionPromise, timeoutPromise]) as any
 
     if (session) {
-       fetchInitialData()
+       await verifyKarmaSession()
+       await fetchInitialData()
        updateHeartbeat(session.user.id)
     } else if (route.meta.requiresAuth) {
        router.push('/login')

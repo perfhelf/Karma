@@ -27,8 +27,9 @@ WITH CHECK (bucket_id = 'karma');
 -- export async function uploadFileToR2(file: File) { ... fetch('/api/r2-upload') ... }
 
 -- so NO Supabase Storage SQL needed.
--- The Clean Algorithm uses `/api/r2-delete`.
--- So `handleDeleteAllData` calling `/api/r2-delete` is correct.
+-- Historical note: direct client calls to `/api/r2-delete` were replaced in July 2026.
+-- Destructive workflows now use `/api/cleanup`, complete database deletion first,
+-- and leave failed R2 cleanup to the authenticated orphan-recovery job.
 -- Verification: DOES `handleDeleteAllData` actually iterate all files?
 -- It queries `transactions` table for `attachments`.
 -- If we delete `transactions` first, we lose the keys.

@@ -3,7 +3,10 @@ import { ref, onMounted, computed } from 'vue'
 import { Save, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { supabase } from '../lib/supabase'
 import { useRouter } from 'vue-router'
-import { resetStore } from '../stores/data'
+import { baseCurrency as storeBaseCurrency, currencies as supportedCurrencies, exchangeRates as liveExchangeRates, fetchInitialData, resetStore } from '../stores/data'
+import { apiRequest } from '../lib/api'
+import { karmaSession } from '../lib/session'
+import { toLocalDateKey } from '../lib/date'
 
 // ... existing code ...
 
@@ -17,32 +20,30 @@ const settings = ref({
   baseCurrency: 'CNY',
 })
 
-// Supported currencies
-const currencies = [
-  { code: 'CNY', name: '人民币 (CNY)' },
-  { code: 'USD', name: '美元 (USD)' },
-  { code: 'EUR', name: '欧元 (EUR)' },
-  { code: 'GBP', name: '英镑 (GBP)' },
-  { code: 'JPY', name: '日元 (JPY)' },
-  { code: 'HKD', name: '港币 (HKD)' },
-  { code: 'AUD', name: '澳元 (AUD)' },
-  { code: 'MYR', name: '马来西亚林吉特 (MYR)' },
-  { code: 'THB', name: '泰铢 (THB)' },
-  { code: 'SGD', name: '新加坡元 (SGD)' },
-]
+// Supported currencies and live rates
+const currencies = supportedCurrencies
+const latestRateUpdate = computed(() => liveExchangeRates.value.map(rate => rate.updated_at).filter((value): value is string => !!value).sort().pop())
+const rateHealth = computed(() => {
+  if (!latestRateUpdate.value) return { label: '未初始化', className: 'text-red-500' }
+  const hours = (Date.now() - new Date(latestRateUpdate.value).getTime()) / 3_600_000
+  if (hours > 96) return { label: '汇率严重陈旧，请检查定时任务', className: 'text-red-500' }
+  const weekend = ['Sat', 'Sun'].includes(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', weekday: 'short' }).format(new Date()))
+  if (weekend) return { label: '周末休市，沿用最后有效值', className: 'text-amber-500' }
+  if (hours > 48) return { label: '汇率已陈旧，请检查定时任务', className: 'text-red-500' }
+  if (hours > 20) return { label: '更新略有延迟', className: 'text-amber-500' }
+  return { label: '汇率正常', className: 'text-green-500' }
+})
+const exchangeRates = computed(() => liveExchangeRates.value.map(rate => ({
+  code: rate.currency_code,
+  rate: Number(rate.rate_to_cny),
+  updated: rate.market_timestamp ? new Date(rate.market_timestamp).toLocaleString('zh-CN') : (rate.updated_at ? new Date(rate.updated_at).toLocaleString('zh-CN') : '未更新'),
+  source: rate.source || 'unknown',
+  stale: !rate.market_timestamp || Date.now() - new Date(rate.market_timestamp).getTime() > 96 * 3_600_000,
+})))
 
-// Exchange rates (Mock for now, normally fetched from exchange_rates table)
-const exchangeRates = ref([
-  { code: 'USD', rate: 7.25, updated: '2026-01-21' },
-  { code: 'EUR', rate: 7.85, updated: '2026-01-21' },
-  { code: 'GBP', rate: 9.15, updated: '2026-01-21' },
-  { code: 'JPY', rate: 0.047, updated: '2026-01-21' },
-  { code: 'HKD', rate: 0.93, updated: '2026-01-21' },
-  { code: 'AUD', rate: 4.65, updated: '2026-01-21' },
-  { code: 'MYR', rate: 1.62, updated: '2026-01-21' },
-  { code: 'THB', rate: 0.21, updated: '2026-01-21' },
-  { code: 'SGD', rate: 5.35, updated: '2026-01-21' },
-])
+async function refreshRates() {
+  await fetchInitialData(true)
+}
 
 async function saveSettings() {
   isSaving.value = true
@@ -51,10 +52,11 @@ async function saveSettings() {
     const { error } = await supabase.from('user_settings').upsert({ 
         user_id: (await supabase.auth.getUser()).data.user?.id,
         base_currency: settings.value.baseCurrency,
-        updated_at: new Date() 
+        updated_at: new Date().toISOString()
     })
     
     if (error) throw error
+    storeBaseCurrency.value = settings.value.baseCurrency
     alert('设置已保存')
   } catch (e: any) {
     console.error('Save error:', e)
@@ -68,105 +70,32 @@ async function saveSettings() {
 // CLEANING ALGORITHM (Data Decoupling)
 // ----------------------------------------
 async function handleDeleteAllData() {
-  if (!confirm('⚠️ 严重警告：此操作将永久删除您的所有账单、图片附件和设置。数据无法恢复！\n\n确定要执行"彻底清洁"吗？')) {
-    return
-  }
-  
+  if (!confirm('⚠️ 此操作将永久删除 Karma 中的账单、附件、分类、账本和设置。共享 Supabase 账号不会被删除。\n\n确定继续吗？')) return
   isDeleting.value = true
-  
   try {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return
-
-    // Step 1: Fetch all attachment keys from transactions
-    // We need to know what to delete from R2
-    const { data: transactions, error: txError } = await supabase
-      .from('transactions')
-      .select('attachments')
-      .eq('user_id', user.id)
-    
-    if (txError) throw txError
-    
-    // Extract all R2 keys
-    const allKeys: string[] = []
-    transactions?.forEach(t => {
-      if (Array.isArray(t.attachments)) {
-        t.attachments.forEach((att: any) => {
-          if (att.key) allKeys.push(att.key)
-        })
-      }
+    const action = isAdmin.value ? 'reset' : 'account'
+    const result = await apiRequest<{ storageCleanupPending?: boolean }>('/api/cleanup', {
+      method: 'POST', body: JSON.stringify({ action })
     })
-    
-    console.log(`[Cleaning Algorithm] Found ${allKeys.length} files to delete from R2.`)
-    
-    // Step 2: Delete from R2 (Concurrent batches)
-    const { data: { session } } = await supabase.auth.getSession()
-    const chunkSize = 5 // Limit concurrency
-    for (let i = 0; i < allKeys.length; i += chunkSize) {
-      const chunk = allKeys.slice(i, i + chunkSize)
-      await Promise.all(chunk.map(key => 
-        fetch('/api/r2-delete', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session?.access_token}`
-          },
-          body: JSON.stringify({ key })
-        }).catch(err => console.error(`Failed to delete ${key}`, err))
-      ))
-    }
-    
-    // Step 3: Delete DB Records
-    await supabase.from('transactions').delete().eq('user_id', user.id)
-    await supabase.from('categories').delete().eq('user_id', user.id)
-    await supabase.from('ledgers').delete().eq('user_id', user.id)
-    await supabase.from('user_settings').delete().eq('user_id', user.id)
-    
-    console.log('[Cleaning Algorithm] DB Cleaned.')
-
-    resetStore() // Clear local state
-
-    // [MODIFIED LOGIC]
-    if (isAdmin.value) {
-      alert('数据已全部重置 (管理员模式：保持登录)')
-      // Do NOT sign out
-    } else {
-      // Regular User: Revoke self authorization + Sign out
-      // Call admin API to revoke? Or assume deleting user_id from authorized_users is enough?
-      // Since we can't delete from `karma_authorized_users` via RLS usually, we might need the API.
-      // But wait, if RLS key is 'user_id', maybe user can delete their own row?
-      // 'karma_authorized_users' usually restricted.
-      // Let's try to call the API for cleaner revocation if possible, or just accept data is gone and sign out.
-      // Based on previous instruction: "Lose authorization". 
-      // Let's try to delete self from authorized table if RLS allows (unlikely based on 02 sql).
-      // If 02 sql only allows 'service_role' and 'admin', regular user can't delete.
-      // Implicitly, "Clean Algorithm" might be enough if it just clears content.
-      // User request said: "lose authorization, AND not affect other sites".
-      // Let's just sign out. Authorization expiry is server-side managed usually.
-      // If user wants to "cancel account", we might need an API call.
-      // For now, adhering to instruction "Clear all data + Sign out". 
-      // If "revoke auth" is strict requirement, we'd need a backend call.
-      // Let's assume sign out is sufficient for "losing session".
-      
-      await supabase.auth.signOut({ scope: 'local' }) // Local scope to avoid affecting other sites if they share cookie? 
-      // Actually Supabase Auth is usually domain-bound. "Other sites" might mean SSO.
-      // `scope: 'local'` is good practice.
-      
+    resetStore()
+    if (result.storageCleanupPending) alert('Karma 数据已删除，少量附件将由后台清理任务回收')
+    else alert('Karma 数据和附件已清理完成')
+    if (!isAdmin.value) {
+      await supabase.auth.signOut({ scope: 'local' })
       router.push('/login')
+    } else {
+      await fetchInitialData(true)
     }
-    
   } catch (e: any) {
     console.error('Cleaning failed:', e)
-    alert('清洁过程遇到错误，部分数据可能未删除。请重试。\nError: ' + e.message)
-  } finally {
-    isDeleting.value = false
-  }
+    alert('清理失败，数据库未确认完成：' + e.message)
+  } finally { isDeleting.value = false }
 }
 
 // ----------------------------------------
 // ADMIN AUTHORIZATION LOGIC
 // ----------------------------------------
-const isAdmin = ref(false)
+const isAdmin = computed(() => karmaSession.value?.isAdmin ?? false)
 const users = ref<any[]>([])
 const authorizedUsersMap = ref<Map<string, string | null>>(new Map())
 const loadingUsers = ref(false)
@@ -180,7 +109,7 @@ const authExpiryDate = ref('')
 const minExpiryDate = computed(() => {
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
-  return tomorrow.toISOString().slice(0, 10)
+  return toLocalDateKey(tomorrow)
 })
 
 const authorizedUsers = computed(() => {
@@ -209,7 +138,7 @@ function getExpiryInfo(userId: string) {
 function setQuickExpiry(days: number) {
   const date = new Date()
   date.setDate(date.getDate() + days)
-  authExpiryDate.value = date.toISOString().slice(0, 10)
+  authExpiryDate.value = toLocalDateKey(date)
 }
 
 function openAuthModal(user: any, mode: 'new' | 'renew') {
@@ -224,11 +153,7 @@ async function confirmAuthorization() {
   const expiresAt = authType.value === 'permanent' ? null : new Date(authExpiryDate.value + 'T23:59:59').toISOString()
   
   try {
-    // 1. Update DB via Supabase directly (Assuming public write or admin policy)
-    // Wait, we need ADMIN rights to write to authorized_users if RLS is strict.
-    // However, for this simplified port, we can use the same pattern as Login - explicit insert.
-    // BUT we should verify RLS policies. update_auth_schema.sql allows Perfhelf to write.
-    
+    // Migration 07 permits only the fixed administrator identity to manage this table.
     if (authModalMode.value === 'new') {
       const { error } = await supabase.from('karma_authorized_users').insert({ user_id: authModalUser.value.id, expires_at: expiresAt })
       if (error) throw error
@@ -274,8 +199,7 @@ async function revokeAuthorization(user: any) {
 
 
 async function loadUsers() {
-    // Check not needed for debugging button
-    // if (!isAdmin.value) return 
+    if (!isAdmin.value) return
     loadingUsers.value = true
     try {
         const { data: { session } } = await supabase.auth.getSession()
@@ -310,14 +234,12 @@ onMounted(async () => {
     const { data: { user } } = await supabase.auth.getUser()
     if (user) {
         // Check Admin
-        if (['perfhelf@gmail.com'].includes(user.email || '')) {
-            isAdmin.value = true
-            loadUsers()
-        }
+        if (isAdmin.value) loadUsers()
 
         const { data } = await supabase.from('user_settings').select('*').eq('user_id', user.id).maybeSingle()
         if (data) {
             settings.value.baseCurrency = data.base_currency
+            storeBaseCurrency.value = data.base_currency
         }
     }
 })
@@ -342,7 +264,7 @@ onMounted(async () => {
             v-model="settings.baseCurrency"
             class="w-full max-w-xs px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-hidden text-gray-900 dark:text-white"
           >
-            <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.name }}</option>
+            <option v-for="c in currencies" :key="c.code" :value="c.code" :disabled="c.code !== settings.baseCurrency && !exchangeRates.some(rate => rate.code === c.code)">{{ c.name }} ({{ c.code }})</option>
           </select>
           <p class="text-sm text-gray-500 dark:text-slate-400 mt-2">所有账单将自动换算为此币种进行统计</p>
         </div>
@@ -363,11 +285,12 @@ onMounted(async () => {
       <div class="flex items-center justify-between mb-4">
         <div>
           <h2 class="text-xl font-semibold text-gray-900 dark:text-white">汇率表</h2>
-          <p class="text-sm text-gray-500 dark:text-slate-400 mt-1">汇率每周从 Yahoo Finance 自动更新</p>
+          <p class="text-sm text-gray-500 dark:text-slate-400 mt-1">Yahoo Finance 延迟行情；工作日每 12 小时更新，周末跳过</p>
+          <p class="text-xs mt-1" :class="rateHealth.className">{{ rateHealth.label }}</p>
         </div>
-        <button class="flex items-center gap-2 px-4 py-2 text-gray-600 dark:text-slate-400 hover:text-primary-500 transition-colors">
+        <button @click="refreshRates" class="flex items-center gap-2 px-4 py-2 text-gray-600 dark:text-slate-400 hover:text-primary-500 transition-colors">
           <RefreshCw :size="18" />
-          <span>最后更新: 2026-01-21</span>
+          <span>{{ latestRateUpdate ? `最后更新 ${new Date(latestRateUpdate).toLocaleString('zh-CN')}` : '等待首次更新' }}</span>
         </button>
       </div>
 
@@ -384,7 +307,7 @@ onMounted(async () => {
             <tr v-for="rate in exchangeRates" :key="rate.code" class="hover:bg-gray-50 dark:hover:bg-slate-700/50">
               <td class="px-6 py-4 text-gray-900 dark:text-white font-medium">{{ rate.code }}</td>
               <td class="px-6 py-4 text-right text-gray-700 dark:text-slate-300">{{ rate.rate.toFixed(4) }}</td>
-              <td class="px-6 py-4 text-right text-gray-500 dark:text-slate-400">{{ rate.updated }}</td>
+              <td class="px-6 py-4 text-right text-gray-500 dark:text-slate-400">{{ rate.updated }}<span v-if="rate.stale" class="block text-xs text-red-500">陈旧</span><span class="block text-xs text-gray-400">{{ rate.source }}</span></td>
             </tr>
           </tbody>
         </table>

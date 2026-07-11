@@ -79,6 +79,8 @@
 
 如果您也是一位极客，想要私有化部署这套系统：
 
+> 本地工具链统一使用 Node.js 24（仓库包含 `.nvmrc`）。
+
 ### 1. 克隆命运之书
 ```bash
 git clone https://github.com/perfhelf/Karma.git
@@ -95,7 +97,6 @@ npm install
 ```env
 VITE_SUPABASE_URL=your_supabase_url
 VITE_SUPABASE_ANON_KEY=your_supabase_key
-ADMIN_EMAIL=your_admin_email
 R2_PUBLIC_DOMAIN=your_r2_domain
 ```
 
@@ -114,3 +115,54 @@ npm run cf:deploy
 <p align="center">
   Built with obsession by <b>perfhelf</b>
 </p>
+
+## 🔒 2026 健康加固与活汇率
+
+当前版本新增了持续授权校验、R2 用户命名空间、严格附件限制、fail-closed Cron、事务化数据清理、分页加载、日期边界修复以及多币种汇率快照。
+
+### 数据库迁移
+
+部署新版应用前，必须在 Supabase SQL Editor 中人工审查并执行：
+
+```text
+07_comprehensive_health_hardening.sql
+```
+
+应用未检测到该迁移时，危险删除操作会返回 `migration_required`，不会退回旧的不安全清理流程。该迁移不会删除共享的 Supabase Auth 用户。旧外币账单没有历史行情可恢复，只会使用迁移时已有汇率做估算；缺少汇率的记录保持未换算状态，不会按 1:1 伪造。
+
+### 活汇率
+
+汇率由 Cloudflare Pages Function 在服务端低频读取 Yahoo Finance 延迟行情，并以 USD 为锚计算任意币种之间的交叉汇率：
+
+```text
+source → target = usd_per_unit(source) / usd_per_unit(target)
+```
+
+刷新入口：
+
+```text
+POST /api/cron/update-exchange-rates
+X-Cron-Secret: <CRON_SECRET>
+```
+
+建议 cron-job.org 使用 Asia/Shanghai 时区，每天 `00:05` 与 `12:05` 调用。端点会自动跳过周末，并在 11 小时内已有成功更新时幂等跳过。单个币种失败不会覆盖数据库中的最后有效值。
+
+孤儿附件清理入口同样只允许 POST，并且在缺少密钥时拒绝运行：
+
+```text
+POST /api/cron/cleanup-orphan-images
+X-Cron-Secret: <CRON_SECRET>
+```
+
+Yahoo Chart 属于可替换的 best-effort 数据源，没有金融级 SLA。正式商业化前应切换为具有明确授权和 SLA 的汇率服务。
+
+### 本地验收
+
+```bash
+npm run lint
+npm run test:run
+npm run typecheck
+npm run build
+npm run cf:functions:build
+npm audit --omit=dev --registry=https://registry.npmjs.org
+```

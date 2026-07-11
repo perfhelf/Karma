@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { X, Trash2, Calendar, FileText, Download } from 'lucide-vue-next'
-import { formatCurrency, getCategoryById, getLedgerById, type Transaction, type Attachment } from '../stores/data'
+import { formatCurrency, getCategoryById, getLedgerById, transactionAmount, type Transaction, type Attachment } from '../stores/data'
 
 const props = defineProps<{
   transaction: Transaction | null
@@ -100,9 +100,9 @@ function handleDelete() {
             <!-- Amount & Type -->
             <div class="text-center py-2">
                 <div class="text-4xl font-bold tracking-tight" :class="transaction.type === 'income' ? 'text-green-500' : 'text-red-500'">
-                    {{ transaction.type === 'income' ? '+' : '-' }}{{ formatCurrency(transaction.amount) }}
+                    {{ transaction.type === 'income' ? '+' : '-' }}{{ formatCurrency(transactionAmount(transaction)) }}
                 </div>
-                <div class="text-sm text-gray-500 mt-1">{{ transaction.currency }}</div>
+                <div class="text-sm text-gray-500 mt-1">原始：{{ formatCurrency(transaction.original_amount ?? transaction.amount, transaction.currency) }}<span v-if="transaction.exchange_rate_to_base"> · 快照汇率 {{ transaction.exchange_rate_to_base.toFixed(6) }}</span></div>
             </div>
 
             <!-- Info Grid -->

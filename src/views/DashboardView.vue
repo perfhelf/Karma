@@ -6,13 +6,16 @@ import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { BarChart, PieChart as EchartsPie } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } from 'echarts/components'
-import { getISOWeek, getYear, setWeek, startOfWeek, endOfWeek, format } from 'date-fns'
+import { setWeek, startOfWeek, endOfWeek, format } from 'date-fns'
+import { isoWeekBucket } from '../lib/date'
 import { 
   transactions, 
   categories, 
   calculateTotal, 
   getExpenseByCategory,
   formatCurrency,
+  transactionAmount,
+  missingRateCurrencies,
 } from '../stores/data'
 
 // Register ECharts components
@@ -106,14 +109,15 @@ const periodData = computed(() => {
   
   currentYearTxns.forEach(t => {
     const date = new Date(t.transaction_date)
-    const week = getISOWeek(date)
-    const year = getYear(date)
+    const { week, year } = isoWeekBucket(date)
     
     if (year === selectedYear.value) {
       const idx = week - 1
       if (idx >= 0 && idx < weeksCount) {
-        if (t.type === 'expense') weeklyExpense[idx] += t.amount
-        else weeklyIncome[idx] += t.amount
+        const amount = transactionAmount(t)
+        if (!Number.isFinite(amount)) return
+        if (t.type === 'expense') weeklyExpense[idx] += amount
+        else weeklyIncome[idx] += amount
       }
     }
   })
@@ -177,7 +181,7 @@ const chartOptions = computed(() => {
         
         let result = `<b>${title}</b><br/>`
         params.forEach((p: any) => {
-          result += `${p.marker} ${p.seriesName}: ¥${p.value.toLocaleString()}<br/>`
+          result += `${p.marker} ${p.seriesName}: ${formatCurrency(Number(p.value))}<br/>`
         })
         return result
       },
@@ -233,12 +237,12 @@ const categoryStats = computed(() => {
   const expenseData = getExpenseByCategory(yearTransactions.value)
   return Object.entries(expenseData).map(([name, value]) => {
     const cat = categories.value.find(c => c.name === name)
-    return { name: `${cat?.icon || '📁'} ${name}`, value, icon: cat?.icon || '📁' }
+    return { name: `${cat?.icon || '📁'} ${name.replace(/[<>&"']/g, '')}`, value, icon: cat?.icon || '📁' }
   }).sort((a, b) => b.value - a.value)
 })
 
 const categoryChartOptions = computed(() => ({
-  tooltip: { trigger: 'item', formatter: '{b}: ¥{c} ({d}%)' },
+  tooltip: { trigger: 'item', formatter: (item: any) => `${item.name}: ${formatCurrency(Number(item.value))} (${item.percent}%)` },
   series: [{
     type: 'pie',
     radius: ['40%', '70%'],
@@ -289,6 +293,8 @@ const categoryChartOptions = computed(() => ({
         </div>
       </div>
     </div>
+
+    <div v-if="missingRateCurrencies.length" class="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300">部分账单缺少 {{ missingRateCurrencies.join(', ') }} 汇率，已从汇总中排除，避免错误换算。</div>
 
     <!-- Stats Cards -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-6">

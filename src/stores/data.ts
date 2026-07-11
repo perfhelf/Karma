@@ -1,6 +1,8 @@
 import { ref, computed } from 'vue'
 import { supabase } from '../lib/supabase'
 import { generateMockTransactions, mockLedgers, mockCategories } from './mockData'
+import { apiRequest } from '../lib/api'
+import { convertCurrency, exchangeRate, exchangeRateMarketTimestamp, formatMoney, SUPPORTED_CURRENCIES, type CurrencyRate } from '../lib/currency'
 
 // ============================================
 // UNIFIED DATA STORE FOR KARMA (Supabase + R2)
@@ -150,22 +152,64 @@ export interface Transaction {
     ledger_id: string | null  // null = 总账户
     category_id: string | null // null = 未分类
     amount: number
+    original_amount?: number
+    amount_base?: number
+    base_currency?: string
+    exchange_rate_to_base?: number
+    exchange_rate_timestamp?: string
     currency: string
     type: 'expense' | 'income'
-    description: string
+    description: string | null
     attachments: Attachment[] // JSONB Decoupled Storage
     transaction_date: string
     created_at: string
 }
 
 export const transactions = ref<Transaction[]>([])
+export const exchangeRates = ref<CurrencyRate[]>([])
+export const baseCurrency = ref('CNY')
+export const exchangeRatesUpdatedAt = computed(() => {
+    const values = exchangeRates.value.map(rate => rate.updated_at).filter((value): value is string => !!value).sort()
+    return values[values.length - 1]
+})
+
+const demoExchangeRates: CurrencyRate[] = [
+    { currency_code: 'USD', usd_per_unit: 1, rate_to_cny: 7.25, updated_at: new Date().toISOString() },
+    { currency_code: 'CNY', usd_per_unit: 1 / 7.25, rate_to_cny: 1, updated_at: new Date().toISOString() },
+    { currency_code: 'EUR', usd_per_unit: 1.08, rate_to_cny: 7.83, updated_at: new Date().toISOString() },
+    { currency_code: 'GBP', usd_per_unit: 1.27, rate_to_cny: 9.21, updated_at: new Date().toISOString() },
+    { currency_code: 'JPY', usd_per_unit: 1 / 158, rate_to_cny: 0.0459, updated_at: new Date().toISOString() },
+    { currency_code: 'HKD', usd_per_unit: 1 / 7.8, rate_to_cny: 0.929, updated_at: new Date().toISOString() },
+    { currency_code: 'AUD', usd_per_unit: 0.66, rate_to_cny: 4.785, updated_at: new Date().toISOString() },
+    { currency_code: 'SGD', usd_per_unit: 0.74, rate_to_cny: 5.365, updated_at: new Date().toISOString() },
+]
 
 // ==================== COMPUTED STATS ====================
 
+export function transactionAmount(transaction: Transaction, targetCurrency = baseCurrency.value) {
+    const snapshotAmount = Number(transaction.amount_base ?? transaction.amount)
+    const snapshotCurrency = transaction.base_currency || transaction.currency
+    if (snapshotCurrency === targetCurrency) return snapshotAmount
+    try { return convertCurrency(snapshotAmount, snapshotCurrency, targetCurrency, exchangeRates.value) }
+    catch { return Number.NaN }
+}
+
+
+export const missingRateCurrencies = computed(() => {
+    const available = new Set(exchangeRates.value.map(rate => rate.currency_code))
+    const missing = new Set<string>()
+    for (const transaction of transactions.value) {
+        const source = transaction.base_currency || transaction.currency
+        if (source !== baseCurrency.value && (!available.has(source) || !available.has(baseCurrency.value))) missing.add(source)
+    }
+    return [...missing].sort()
+})
+
 export function calculateTotal(txns: Transaction[], type: 'expense' | 'income') {
-    return txns
-        .filter(t => t.type === type)
-        .reduce((sum, t) => sum + t.amount, 0)
+    return txns.filter(t => t.type === type).reduce((sum, t) => {
+        const amount = transactionAmount(t)
+        return Number.isFinite(amount) ? sum + amount : sum
+    }, 0)
 }
 
 export function getLedgerBalance(ledgerId: string | null) {
@@ -190,7 +234,8 @@ export function getExpenseByCategory(txns: Transaction[]) {
     txns.filter(t => t.type === 'expense').forEach(t => {
         if (!t.category_id) {
             const groupName = '未分类'
-            result[groupName] = (result[groupName] || 0) + t.amount
+            const amount = transactionAmount(t)
+            if (Number.isFinite(amount)) result[groupName] = (result[groupName] || 0) + amount
             return
         }
         const cat = getCategoryById(t.category_id)
@@ -200,28 +245,18 @@ export function getExpenseByCategory(txns: Transaction[]) {
             const parent = getCategoryById(cat.parent_id)
             if (parent) groupName = parent.name
         }
-        result[groupName] = (result[groupName] || 0) + t.amount
+        const amount = transactionAmount(t)
+        if (Number.isFinite(amount)) result[groupName] = (result[groupName] || 0) + amount
     })
     return result
 }
 
 // ==================== CURRENCIES ====================
-export const currencies = [
-    { code: 'CNY', name: '人民币' },
-    { code: 'USD', name: '美元' },
-    { code: 'EUR', name: '欧元' },
-    { code: 'GBP', name: '英镑' },
-    { code: 'JPY', name: '日元' },
-    { code: 'HKD', name: '港币' },
-    { code: 'AUD', name: '澳元' },
-    { code: 'MYR', name: '马来西亚林吉特' },
-    { code: 'THB', name: '泰铢' },
-    { code: 'SGD', name: '新加坡元' },
-]
+export const currencies = SUPPORTED_CURRENCIES
 
 // ==================== UTILITY FUNCTIONS ====================
-export function formatCurrency(amount: number) {
-    return `¥${amount.toLocaleString()}`
+export function formatCurrency(amount: number, currency = baseCurrency.value) {
+    return formatMoney(amount, currency)
 }
 
 export function getLedgerById(id: string) {
@@ -230,10 +265,9 @@ export function getLedgerById(id: string) {
 
 // ==================== R2 STORAGE ACTIONS ====================
 
-export async function uploadFileToR2(file: File): Promise<Attachment | null> {
+export async function uploadFileToR2(file: File): Promise<Attachment> {
     const formData = new FormData()
     formData.append('file', file)
-    formData.append('folder', 'karma') // Separate folder for Karma
 
     try {
         if (isDemoMode.value) {
@@ -248,6 +282,7 @@ export async function uploadFileToR2(file: File): Promise<Attachment | null> {
         }
 
         const { data: { session } } = await supabase.auth.getSession()
+        if (file.size > 10 * 1024 * 1024) throw new Error('附件不能超过 10 MB')
         const response = await fetch('/api/r2-upload', {
             method: 'POST',
             headers: {
@@ -269,7 +304,7 @@ export async function uploadFileToR2(file: File): Promise<Attachment | null> {
         }
     } catch (e) {
         console.error('R2 Upload Error:', e)
-        return null
+        throw e
     }
 }
 
@@ -282,67 +317,59 @@ export function resetStore() {
     ledgers.value = []
     categories.value = []
     transactions.value = []
+    exchangeRates.value = []
+    baseCurrency.value = 'CNY'
     isLoading.value = false
     error.value = null
 }
 
 // Initialize Data
-export async function fetchInitialData(force = false) {
-    if (isLoading.value) return
-    if (isInitialized.value && !force) return // Cache hit
+async function fetchPaged(table: 'ledgers' | 'categories' | 'transactions' | 'exchange_rates', orderColumn?: string) {
+    const rows: any[] = []
+    const pageSize = 500
+    for (let offset = 0; ; offset += pageSize) {
+        let query = supabase.from(table).select('*')
+        if (orderColumn) query = query.order(orderColumn, { ascending: table !== 'transactions' })
+        const { data, error: queryError } = await query.range(offset, offset + pageSize - 1)
+        if (queryError) throw queryError
+        rows.push(...(data || []))
+        if (!data || data.length < pageSize) break
+    }
+    return rows
+}
 
+export async function fetchInitialData(force = false) {
+    if ((!force && isInitialized.value) || isLoading.value) return
     isLoading.value = true
     error.value = null
-
     try {
         if (isDemoMode.value) {
-            // Load Mock Data
             ledgers.value = mockLedgers
             categories.value = mockCategories
-            // Generate transactions if empty, or just regenerate for demo
-            if (transactions.value.length === 0) {
-                transactions.value = generateMockTransactions()
-            }
-            isLoading.value = false
+            if (transactions.value.length === 0) transactions.value = generateMockTransactions()
+            exchangeRates.value = demoExchangeRates
+            baseCurrency.value = 'CNY'
+            isInitialized.value = true
             return
         }
-
-        // 1. Fetch Ledgers
-        const { data: ledgersData, error: ledgersError } = await supabase
-            .from('ledgers')
-            .select('*')
-            .order('is_default', { ascending: false })
-            .order('created_at', { ascending: true })
-
-        if (ledgersError) throw ledgersError
-        ledgers.value = ledgersData || []
-
-        // 2. Fetch Categories
-        const { data: categoriesData, error: categoriesError } = await supabase
-            .from('categories')
-            .select('*')
-        // We can manually sort hierarchy if needed, but DB storage is flat
-
-        if (categoriesError) throw categoriesError
-        categories.value = categoriesData || []
-
-        // 3. Fetch Transactions
-        const { data: transactionsData, error: transactionsError } = await supabase
-            .from('transactions')
-            .select('*')
-            .order('transaction_date', { ascending: false })
-
-        if (transactionsError) throw transactionsError
-        transactions.value = transactionsData || []
-
-        isInitialized.value = true // Mark as initialized
-
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) throw new Error('Not authenticated')
+        const [ledgerRows, categoryRows, transactionRows, rateRows, settingsResult] = await Promise.all([
+            fetchPaged('ledgers', 'created_at'), fetchPaged('categories'), fetchPaged('transactions', 'transaction_date'),
+            fetchPaged('exchange_rates'), supabase.from('user_settings').select('base_currency').eq('user_id', user.id).maybeSingle(),
+        ])
+        if (settingsResult.error) throw settingsResult.error
+        ledgers.value = ledgerRows as Ledger[]
+        categories.value = categoryRows as Category[]
+        transactions.value = transactionRows as Transaction[]
+        exchangeRates.value = rateRows as CurrencyRate[]
+        baseCurrency.value = settingsResult.data?.base_currency || 'CNY'
+        isInitialized.value = true
     } catch (e: any) {
         console.error('Failed to fetch data:', e)
         error.value = e.message
-    } finally {
-        isLoading.value = false
-    }
+        throw e
+    } finally { isLoading.value = false }
 }
 
 // ---- Ledger Actions ----
@@ -398,92 +425,17 @@ export async function updateLedger(id: string, updates: Partial<Ledger>) {
 }
 
 export async function deleteLedger(id: string) {
-    console.log('[Store] deleteLedger called for id:', id)
-
     if (isDemoMode.value) {
-        console.log('[Store] Demo mode delete')
         ledgers.value = ledgers.value.filter(l => l.id !== id)
         transactions.value = transactions.value.filter(t => t.ledger_id !== id)
         return
     }
-
-    try {
-        console.log('[Store] Starting Clean Deletion Flow...')
-        // [Clean Algorithm] Step 1: Find all transactions for this ledger
-        const { data: ledgerTxns, error: fetchError } = await supabase
-            .from('transactions')
-            .select('id, attachments')
-            .eq('ledger_id', id)
-
-        if (fetchError) throw fetchError
-
-        // [Clean Algorithm] Step 2: Delete R2 files and Transactions
-        if (ledgerTxns && ledgerTxns.length > 0) {
-            // 2a. Collect and delete all attachments
-            const allAttachments: Attachment[] = ledgerTxns.flatMap((t: any) => t.attachments || [])
-
-            if (allAttachments.length > 0) {
-                console.log(`[Clean Ledger] Deleting ${allAttachments.length} attachments from ${ledgerTxns.length} transactions`)
-
-                const deletePromises = allAttachments.map(async (att) => {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 5000); // 5s timeout
-
-                    try {
-                        const { data: { session: delSession } } = await supabase.auth.getSession()
-                        const res = await fetch('/api/r2-delete', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': `Bearer ${delSession?.access_token}`
-                            },
-                            body: JSON.stringify({ key: att.key }),
-                            signal: controller.signal
-                        });
-                        clearTimeout(timeoutId);
-
-                        if (res.ok) console.log(`[R2] Deleted: ${att.key}`);
-                        else console.error(`[R2] Failed: ${att.key}, Status: ${res.status}`);
-                    } catch (e: any) {
-                        if (e.name === 'AbortError') {
-                            console.error(`[R2] Timeout deleting: ${att.key}`);
-                        } else {
-                            console.error(`[R2] Error: ${att.key}`, e);
-                        }
-                    }
-                });
-
-                await Promise.allSettled(deletePromises);
-            }
-
-            // 2b. Delete transactions
-            const txIds = ledgerTxns.map(t => t.id)
-            const { error: txnDeleteError } = await supabase
-                .from('transactions')
-                .delete()
-                .in('id', txIds)
-
-            if (txnDeleteError) throw txnDeleteError
-        }
-
-        // [Clean Algorithm] Step 3: Delete Ledger
-        const { error, count } = await supabase
-            .from('ledgers')
-            .delete({ count: 'exact' })
-            .eq('id', id)
-
-        if (error) throw error
-        if (count === 0) throw new Error('Ledger not found or permission denied')
-
-
-        // [Clean Algorithm] Step 4: Update Local State
-        ledgers.value = ledgers.value.filter(l => l.id !== id)
-        transactions.value = transactions.value.filter(t => t.ledger_id !== id)
-
-    } catch (e) {
-        console.error('Delete Ledger Failed:', e)
-        throw e
-    }
+    const result = await apiRequest<{ storageCleanupPending?: boolean }>('/api/cleanup', {
+        method: 'POST', body: JSON.stringify({ action: 'ledger', ledgerId: id })
+    })
+    ledgers.value = ledgers.value.filter(l => l.id !== id)
+    transactions.value = transactions.value.filter(t => t.ledger_id !== id)
+    if (result.storageCleanupPending) console.warn('账本已删除，部分附件等待后台清理')
 }
 
 // ---- Transaction Actions ----
@@ -497,25 +449,23 @@ export async function addTransaction(transaction: Omit<Transaction, 'id' | 'crea
         const uploadPromises = transaction.files.map(file => uploadFileToR2(file))
         const results = await Promise.all(uploadPromises)
 
-        results.forEach(res => {
-            if (res) uploadedAttachments.push(res)
-        })
+        uploadedAttachments.push(...results)
     }
 
     // 2. Prepare DB record (Metadata + Attachment Keys)
     // Get current user for robustness
     const { data: { user } } = await supabase.auth.getUser()
 
+    const originalAmount = Number(transaction.amount)
+    const rateToBase = exchangeRate(transaction.currency, baseCurrency.value, exchangeRates.value)
     const dbRecord = {
-        ledger_id: transaction.ledger_id,
-        category_id: transaction.category_id,
-        amount: transaction.amount,
-        currency: transaction.currency,
-        type: transaction.type,
-        description: transaction.description,
-        transaction_date: transaction.transaction_date,
-        attachments: uploadedAttachments, // JSONB
-        user_id: user?.id // Explicit user_id
+        ledger_id: transaction.ledger_id, category_id: transaction.category_id,
+        amount: originalAmount, original_amount: originalAmount,
+        amount_base: originalAmount * rateToBase, base_currency: baseCurrency.value,
+        exchange_rate_to_base: rateToBase,
+        exchange_rate_timestamp: exchangeRateMarketTimestamp(transaction.currency, baseCurrency.value, exchangeRates.value),
+        currency: transaction.currency, type: transaction.type, description: transaction.description,
+        transaction_date: transaction.transaction_date, attachments: uploadedAttachments, user_id: user?.id
     }
 
     // 3. Insert into Supabase
@@ -547,51 +497,15 @@ export async function addTransaction(transaction: Omit<Transaction, 'id' | 'crea
 }
 
 export async function deleteTransaction(id: string) {
-    // 1. Get transaction to check for attachments
-    const txn = transactions.value.find(t => t.id === id)
-
-    // 2. Clean Deletion of R2 Files
-    if (txn?.attachments && txn.attachments.length > 0) {
-        console.log(`[Clean Algorithm] Ensuring deletion of ${txn.attachments.length} attachments for txn ${id}`)
-
-        if (!isDemoMode.value) {
-            // We use Promise.allSettled to ensure we try to delete all, even if some fail
-            const { data: { session: txnSession } } = await supabase.auth.getSession()
-            const deletePromises = txn.attachments.map(att =>
-                fetch('/api/r2-delete', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${txnSession?.access_token}`
-                    },
-                    body: JSON.stringify({ key: att.key })
-                })
-                    .then(res => {
-                        if (res.ok) console.log(`[R2] Deleted: ${att.key}`)
-                        else console.error(`[R2] Failed to delete: ${att.key}`)
-                    })
-                    .catch(e => console.error(`[R2] Error deleting ${att.key}:`, e))
-            )
-
-            await Promise.allSettled(deletePromises)
-        }
-    }
-
-    // 3. Delete DB Record
     if (isDemoMode.value) {
         transactions.value = transactions.value.filter(t => t.id !== id)
         return
     }
-
-    const { error } = await supabase
-        .from('transactions')
-        .delete()
-        .eq('id', id)
-
-    if (error) throw error
-
-    // 4. Update Local State
+    const result = await apiRequest<{ storageCleanupPending?: boolean }>('/api/cleanup', {
+        method: 'POST', body: JSON.stringify({ action: 'transaction', transactionId: id })
+    })
     transactions.value = transactions.value.filter(t => t.id !== id)
+    if (result.storageCleanupPending) console.warn('账单已删除，部分附件等待后台清理')
 }
 
 // ---- Category Actions ----

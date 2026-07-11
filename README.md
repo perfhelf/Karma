@@ -95,7 +95,6 @@ This project is a textbook example of the "Golden Triangle" stack:
    ```env
    VITE_SUPABASE_URL=your_supabase_url
    VITE_SUPABASE_ANON_KEY=your_supabase_key
-   ADMIN_EMAIL=your_admin_email
    R2_PUBLIC_DOMAIN=your_r2_domain
    ```
 
@@ -118,3 +117,11 @@ This project is open-sourced under the [MIT License](LICENSE).
 <p align="center">
   Built with ❤️ by <b>perfhelf</b> (Xuebz Design)
 </p>
+
+## 2026 Health Hardening and Live FX Rates
+
+Before deploying this application version, review and manually apply `07_comprehensive_health_hardening.sql` in Supabase. Destructive cleanup APIs fail closed with `migration_required` when the migration is missing.
+
+Live delayed FX quotes are fetched server-side from a replaceable Yahoo Chart provider. Schedule `POST /api/cron/update-exchange-rates` at 00:05 and 12:05 Asia/Shanghai with the `X-Cron-Secret` header. The endpoint skips weekends, preserves the last valid quote on partial failures, and derives cross rates through a USD anchor.
+
+See `README_CN.md` for the complete migration, cron, security, and verification instructions.

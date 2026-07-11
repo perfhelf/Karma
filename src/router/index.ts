@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { supabase } from '../lib/supabase'
 import { isDemoMode } from '../stores/data'
+import { verifyKarmaSession } from '../lib/session'
 
 const routes = [
     {
@@ -60,17 +61,17 @@ router.beforeEach(async (to) => {
         }
 
         const { data: { session } } = await supabase.auth.getSession()
-
-        if (!session) {
-            return { name: 'Login' }
-        }
+        if (!session) return { name: 'Login' }
+        try { await verifyKarmaSession() }
+        catch { await supabase.auth.signOut({ scope: 'local' }); return { name: 'Login' } }
     }
 
     // Check if user is already logged in and trying to access login page
     if (to.name === 'Login') {
         const { data: { session } } = await supabase.auth.getSession()
         if (session) {
-            return { name: 'Dashboard' }
+            try { await verifyKarmaSession(); return { name: 'Dashboard' } }
+            catch { await supabase.auth.signOut({ scope: 'local' }) }
         }
     }
 })

@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '../lib/supabase'
 import { isDemoMode, fetchInitialData } from '../stores/data'
+import { verifyKarmaSession } from '../lib/session'
+import { ApiError } from '../lib/api'
 
 const router = useRouter()
 
@@ -32,45 +34,22 @@ async function handleLogin() {
     }
 
     if (data.user) {
-      const ADMIN_EMAILS = ['perfhelf@gmail.com']
-      
-      // Admin Bypass
-      if (ADMIN_EMAILS.includes(email.value)) {
-          router.push('/')
-          return
-      }
-
-      // Check authorization status
-      const { data: authRecord } = await supabase
-        .from('karma_authorized_users')
-        .select('expires_at')
-        .eq('user_id', data.user.id)
-        .single()
-      
-      if (!authRecord) {
-        error.value = '⛔ 您的账号尚未获得授权，请联系管理员'
-        await supabase.auth.signOut()
-        return
-      }
-      
-      if (authRecord.expires_at) {
-        const expiryDate = new Date(authRecord.expires_at)
-        if (expiryDate < new Date()) {
-          error.value = '⛔ 授权期已到，请联系管理员续约'
-          await supabase.auth.signOut()
-          return
-        }
-      }
-
-      // Heartbeat
-      await supabase.from('profiles').upsert({
+      try {
+        await verifyKarmaSession()
+        await supabase.from('profiles').upsert({
           id: data.user.id,
           last_active_at: new Date().toISOString(),
           last_active_site_origin: window.location.origin,
-          email: email.value
-      }, { onConflict: 'id' })
-
-      router.push('/')
+          email: data.user.email,
+        }, { onConflict: 'id' })
+        await fetchInitialData(true)
+        router.push('/')
+      } catch (accessError) {
+        await supabase.auth.signOut({ scope: 'local' })
+        error.value = accessError instanceof ApiError
+          ? (accessError.code === 'authorization_expired' ? '⛔ 授权期已到，请联系管理员续约' : '⛔ 您的账号尚未获得授权，请联系管理员')
+          : '无法验证 Karma 授权，请稍后重试'
+      }
     }
   } catch (e) {
     error.value = '登录失败，请重试'

@@ -10,9 +10,11 @@ import {
   getLedgerById,
 
   deleteTransaction,
-  formatCurrency 
+  formatCurrency,
+  transactionAmount
 } from '../stores/data'
 import TransactionDetailModal from '../components/TransactionDetailModal.vue'
+import { isWithinDateRange, toLocalDateKey } from '../lib/date'
 
 const searchQuery = ref('')
 const dateRange = ref({ start: '', end: '' })
@@ -29,7 +31,7 @@ const filteredTransactions = computed(() => {
   if (searchQuery.value) {
     const query = searchQuery.value.toLowerCase()
     result = result.filter(t => 
-      t.description.toLowerCase().includes(query) ||
+      (t.description || '').toLowerCase().includes(query) ||
       (getCategoryById(t.category_id)?.name || '').toLowerCase().includes(query)
     )
   }
@@ -54,18 +56,15 @@ const filteredTransactions = computed(() => {
     }
   }
   
-  if (dateRange.value.start) {
-    result = result.filter(t => t.transaction_date >= dateRange.value.start)
-  }
-  if (dateRange.value.end) {
-    result = result.filter(t => t.transaction_date <= dateRange.value.end)
+  if (dateRange.value.start || dateRange.value.end) {
+    result = result.filter(t => isWithinDateRange(t.transaction_date, dateRange.value.start, dateRange.value.end))
   }
   
   if (amountRange.value.min) {
-    result = result.filter(t => t.amount >= Number(amountRange.value.min))
+    result = result.filter(t => transactionAmount(t) >= Number(amountRange.value.min))
   }
   if (amountRange.value.max) {
-    result = result.filter(t => t.amount <= Number(amountRange.value.max))
+    result = result.filter(t => transactionAmount(t) <= Number(amountRange.value.max))
   }
   
   return result.slice(0, 100)
@@ -201,7 +200,7 @@ async function handleDeleteTransaction(id: string) {
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-slate-700">
             <tr v-for="txn in filteredTransactions" :key="txn.id" class="hover:bg-gray-50 dark:hover:bg-slate-700/50 cursor-pointer" @click="selectedTransaction = txn">
-              <td class="px-4 py-3 text-sm text-gray-700 dark:text-slate-300">{{ txn.transaction_date }}</td>
+              <td class="px-4 py-3 text-sm text-gray-700 dark:text-slate-300">{{ toLocalDateKey(txn.transaction_date) }}</td>
               <td class="px-4 py-3 text-sm">
                 <span class="flex items-center gap-2">
                   <span>{{ getCategoryById(txn.category_id)?.icon || '📁' }}</span>
@@ -213,7 +212,7 @@ async function handleDeleteTransaction(id: string) {
               </td>
               <td class="px-4 py-3 text-sm text-gray-700 dark:text-slate-300 max-w-xs truncate">{{ txn.description }}</td>
               <td class="px-4 py-3 text-sm text-right font-medium" :class="txn.type === 'income' ? 'text-green-500' : 'text-red-500'">
-                {{ txn.type === 'income' ? '+' : '-' }}{{ formatCurrency(txn.amount) }}
+                {{ txn.type === 'income' ? '+' : '-' }}{{ formatCurrency(transactionAmount(txn)) }}
               </td>
             </tr>
           </tbody>

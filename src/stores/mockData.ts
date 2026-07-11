@@ -43,7 +43,7 @@ export function generateMockTransactions(): Transaction[] {
         let amount = 0
         let categoryId = ''
         const randomLedger = mockLedgers[Math.floor(Math.random() * mockLedgers.length)]
-        let ledgerId = randomLedger ? randomLedger.id : 'ledger-1'
+        const ledgerId = randomLedger ? randomLedger.id : 'ledger-1'
 
         if (isExpense) {
             amount = Math.floor(Math.random() * 500) + 10 // 10 - 510
@@ -65,6 +65,11 @@ export function generateMockTransactions(): Transaction[] {
             ledger_id: ledgerId,
             category_id: categoryId,
             amount: amount,
+            original_amount: amount,
+            amount_base: amount,
+            base_currency: 'CNY',
+            exchange_rate_to_base: 1,
+            exchange_rate_timestamp: date.toISOString(),
             currency: 'CNY',
             type: isExpense ? 'expense' : 'income',
             description: isExpense ? '随机消费' : '工资收入',
