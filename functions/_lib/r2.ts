@@ -26,15 +26,22 @@ export async function putObject(env: Env, key: string, value: ArrayBuffer, conte
 
 export async function deleteObject(env: Env, key: string) { await getBucket(env).delete(key) }
 
+const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))
+
 async function deleteAndConfirm(bucket: R2Bucket, key: string, attempts = 3) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       await bucket.delete(key)
-      if (!await bucket.head(key)) return true
+      await sleep(250 * (attempt + 1))
+      if (!await bucket.head(key)) {
+        // A just-finished upload can briefly race a delete. Require stable absence
+        // before reporting success so a late object commit becomes cleanup-pending.
+        await sleep(750)
+        if (!await bucket.head(key)) return true
+      }
     } catch (error) {
       if (attempt === attempts - 1) throw error
     }
-    await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))
   }
   return false
 }

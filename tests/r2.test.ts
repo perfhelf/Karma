@@ -21,7 +21,7 @@ describe('R2 ownership', () => {
     } as unknown as R2Bucket
     const result = await deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
     expect(result).toEqual({ deleted: 1, failed: [] })
-    expect(headCalls).toBe(2)
+    expect(headCalls).toBe(3)
   })
 
   it('reports storage cleanup pending when an object still exists', async () => {
