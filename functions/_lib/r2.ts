@@ -26,13 +26,29 @@ export async function putObject(env: Env, key: string, value: ArrayBuffer, conte
 
 export async function deleteObject(env: Env, key: string) { await getBucket(env).delete(key) }
 
+async function deleteAndConfirm(bucket: R2Bucket, key: string, attempts = 3) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await bucket.delete(key)
+      if (!await bucket.head(key)) return true
+    } catch (error) {
+      if (attempt === attempts - 1) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))
+  }
+  return false
+}
+
 export async function deleteObjects(env: Env, keys: string[]) {
   const bucket = getBucket(env)
   const unique = [...new Set(keys.filter(Boolean))]
   const failed: string[] = []
   for (let i = 0; i < unique.length; i += 100) {
-    const results = await Promise.allSettled(unique.slice(i, i + 100).map(key => bucket.delete(key)))
-    results.forEach((result, index) => { if (result.status === 'rejected') failed.push(unique[i + index]!) })
+    const batch = unique.slice(i, i + 100)
+    const results = await Promise.allSettled(batch.map(key => deleteAndConfirm(bucket, key)))
+    results.forEach((result, index) => {
+      if (result.status === 'rejected' || !result.value) failed.push(batch[index]!)
+    })
   }
   return { deleted: unique.length - failed.length, failed }
 }

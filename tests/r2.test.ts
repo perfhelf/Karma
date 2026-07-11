@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildObjectKey, canDeleteObjectKey, isUserNamespacedKey, userObjectPrefix } from '../functions/_lib/r2'
+import { buildObjectKey, canDeleteObjectKey, deleteObjects, isUserNamespacedKey, userObjectPrefix } from '../functions/_lib/r2'
 
 describe('R2 ownership', () => {
   it('binds new object keys to the authenticated user', () => {
@@ -12,4 +12,25 @@ describe('R2 ownership', () => {
     expect(canDeleteObjectKey('karma/user-b/file.pdf', 'user-a', false)).toBe(false)
     expect(canDeleteObjectKey('karma/legacy/file.pdf', 'user-a', true)).toBe(true)
   })
+
+  it('retries and confirms that R2 objects are actually gone', async () => {
+    let headCalls = 0
+    const bucket = {
+      delete: async () => undefined,
+      head: async () => (++headCalls < 2 ? { key: 'karma/user-a/file.png' } : null),
+    } as unknown as R2Bucket
+    const result = await deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    expect(result).toEqual({ deleted: 1, failed: [] })
+    expect(headCalls).toBe(2)
+  })
+
+  it('reports storage cleanup pending when an object still exists', async () => {
+    const bucket = {
+      delete: async () => undefined,
+      head: async () => ({ key: 'karma/user-a/file.png' }),
+    } as unknown as R2Bucket
+    const result = await deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    expect(result).toEqual({ deleted: 0, failed: ['karma/user-a/file.png'] })
+  })
+
 })
