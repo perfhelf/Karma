@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { buildObjectKey, canDeleteObjectKey, deleteObjects, isUserNamespacedKey, userObjectPrefix } from '../functions/_lib/r2'
 
 describe('R2 ownership', () => {
@@ -19,7 +19,11 @@ describe('R2 ownership', () => {
       delete: async () => undefined,
       head: async () => (++headCalls < 2 ? { key: 'karma/user-a/file.png' } : null),
     } as unknown as R2Bucket
-    const result = await deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    vi.useFakeTimers()
+    const pending = deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    await vi.runAllTimersAsync()
+    const result = await pending
+    vi.useRealTimers()
     expect(result).toEqual({ deleted: 1, failed: [] })
     expect(headCalls).toBe(3)
   })
@@ -29,7 +33,11 @@ describe('R2 ownership', () => {
       delete: async () => undefined,
       head: async () => ({ key: 'karma/user-a/file.png' }),
     } as unknown as R2Bucket
-    const result = await deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    vi.useFakeTimers()
+    const pending = deleteObjects({ IMG_BUCKET: bucket }, ['karma/user-a/file.png'])
+    await vi.runAllTimersAsync()
+    const result = await pending
+    vi.useRealTimers()
     expect(result).toEqual({ deleted: 0, failed: ['karma/user-a/file.png'] })
   })
 

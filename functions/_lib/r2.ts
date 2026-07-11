@@ -36,7 +36,7 @@ async function deleteAndConfirm(bucket: R2Bucket, key: string, attempts = 3) {
       if (!await bucket.head(key)) {
         // A just-finished upload can briefly race a delete. Require stable absence
         // before reporting success so a late object commit becomes cleanup-pending.
-        await sleep(750)
+        await sleep(3_000)
         if (!await bucket.head(key)) return true
       }
     } catch (error) {
