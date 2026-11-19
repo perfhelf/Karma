@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { X, Trash2, Calendar, FileText, Download } from 'lucide-vue-next'
 import { formatCurrency, getCategoryById, getLedgerById, transactionAmount, type Transaction, type Attachment } from '../stores/data'
+import { toLocalDateKey } from '../lib/date'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   transaction: Transaction | null
   isOpen: boolean
-}>()
+  isDeleting?: boolean
+}>(), {
+  isDeleting: false,
+})
 
 const emit = defineEmits(['close', 'delete'])
 
@@ -20,15 +24,37 @@ const isDragging = ref(false)
 let dragStartX = 0
 let dragStartY = 0
 
+watch(() => props.isOpen, (open) => {
+  if (!open) {
+    showFullImage.value = false
+    activeImage.value = null
+    resetZoom()
+  }
+})
+
+watch(() => props.transaction?.id, () => {
+  showFullImage.value = false
+  activeImage.value = null
+  resetZoom()
+})
+
 function openImage(att: Attachment) {
-    if (att.type.startsWith('image/')) {
+    if (att.type?.startsWith('image/')) {
         activeImage.value = att
         showFullImage.value = true
         resetZoom()
-    } else {
-        // For non-images (PDF), open in new tab
-        window.open(att.url, '_blank')
+    } else if (att.url) {
+        // For non-images (PDF), open in new tab safely
+        window.open(att.url, '_blank', 'noopener,noreferrer')
     }
+}
+
+function formatSnapshotRate(tx: Transaction): string | null {
+  if (tx.exchange_rate_to_base === undefined || tx.exchange_rate_to_base === null) return null
+  const rate = Number(tx.exchange_rate_to_base)
+  if (!Number.isFinite(rate) || rate <= 0) return null
+  const baseLabel = tx.base_currency ? ` (对 ${tx.base_currency})` : ''
+  return `快照汇率${baseLabel} ${rate.toFixed(6)}`
 }
 
 function zoomIn() {
@@ -72,8 +98,9 @@ function stopDrag() {
 
 // ==================== ACTIONS ====================
 function handleDelete() {
+    if (props.isDeleting || !props.transaction?.id) return
     if (!confirm('确定删除此交易记录？此操作不可恢复。')) return
-    emit('delete', props.transaction?.id)
+    emit('delete', props.transaction.id)
 }
 </script>
 
@@ -102,7 +129,9 @@ function handleDelete() {
                 <div class="text-4xl font-bold tracking-tight" :class="transaction.type === 'income' ? 'text-green-500' : 'text-red-500'">
                     {{ transaction.type === 'income' ? '+' : '-' }}{{ formatCurrency(transactionAmount(transaction)) }}
                 </div>
-                <div class="text-sm text-gray-500 mt-1">原始：{{ formatCurrency(transaction.original_amount ?? transaction.amount, transaction.currency) }}<span v-if="transaction.exchange_rate_to_base"> · 快照汇率 {{ transaction.exchange_rate_to_base.toFixed(6) }}</span></div>
+                <div class="text-sm text-gray-500 mt-1">
+                  原始：{{ formatCurrency(transaction.original_amount ?? transaction.amount, transaction.currency) }}<span v-if="formatSnapshotRate(transaction)"> · {{ formatSnapshotRate(transaction) }}</span>
+                </div>
             </div>
 
             <!-- Info Grid -->
@@ -117,8 +146,8 @@ function handleDelete() {
                 <div class="bg-gray-50 dark:bg-gray-800/50 p-4 rounded-2xl">
                     <span class="text-xs text-gray-400 block mb-1">账本</span>
                     <div class="flex items-center gap-2 font-medium text-gray-900 dark:text-white">
-                        <span>{{ transaction.ledger_id ? getLedgerById(transaction.ledger_id)?.icon : '🏦' }}</span>
-                        <span>{{ transaction.ledger_id ? getLedgerById(transaction.ledger_id)?.name : '总账户' }}</span>
+                        <span>{{ transaction.ledger_id ? (getLedgerById(transaction.ledger_id)?.icon || '📒') : '🏦' }}</span>
+                        <span>{{ transaction.ledger_id ? (getLedgerById(transaction.ledger_id)?.name || '未知账本') : '总账户' }}</span>
                     </div>
                 </div>
             </div>
@@ -131,7 +160,7 @@ function handleDelete() {
                     </div>
                     <div>
                         <span class="text-xs text-gray-400 block">日期</span>
-                        <span class="text-gray-900 dark:text-white font-medium">{{ transaction.transaction_date.slice(0, 10) }}</span>
+                        <span class="text-gray-900 dark:text-white font-medium">{{ toLocalDateKey(transaction.transaction_date) }}</span>
                     </div>
                 </div>
                 
@@ -159,7 +188,7 @@ function handleDelete() {
                         class="aspect-square rounded-xl overflow-hidden border border-gray-100 dark:border-gray-700 relative group cursor-pointer bg-gray-50 dark:bg-gray-800"
                     >
                         <img 
-                            v-if="att.type.startsWith('image/')" 
+                            v-if="att.type?.startsWith('image/')" 
                             :src="att.url" 
                             class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110" 
                         />
@@ -180,10 +209,11 @@ function handleDelete() {
         <div class="p-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50 flex justify-between items-center">
             <button 
                 @click="handleDelete"
-                class="flex items-center gap-2 px-4 py-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-all font-medium text-sm"
+                :disabled="isDeleting"
+                class="flex items-center gap-2 px-4 py-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all font-medium text-sm"
             >
                 <Trash2 :size="16" />
-                删除
+                {{ isDeleting ? '删除中...' : '删除' }}
             </button>
             <button 
                 @click="emit('close')"
@@ -217,7 +247,7 @@ function handleDelete() {
         <button @click="zoomIn" class="text-white hover:text-primary-400 text-xl font-bold w-8 disabled:opacity-30" :disabled="zoomLevel >= 5">+</button>
         <div class="w-px h-6 bg-white/20 mx-2"></div>
         <button @click="resetZoom" class="text-xs text-white/70 hover:text-white uppercase tracking-wider">Reset</button>
-        <a :href="activeImage.url" download target="_blank" class="ml-2 text-white/70 hover:text-white" title="下载原图">
+        <a :href="activeImage.url" download target="_blank" rel="noopener noreferrer" class="ml-2 text-white/70 hover:text-white" title="下载原图">
             <Download :size="18" />
         </a>
       </div>

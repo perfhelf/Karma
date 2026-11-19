@@ -1,29 +1,35 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { Plus, Edit2, Trash2, BookOpen, Check, Archive, RotateCcw } from 'lucide-vue-next'
-import { 
-  ledgers, 
-  emojiCategories, 
+import {
+  ledgers,
+  emojiCategories,
   getLedgerBalance,
   getLedgerTransactionCount,
   formatCurrency,
   totalBalance,
   addLedger,
   updateLedger,
-  deleteLedger as deleteLedgerAction
+  deleteLedger as deleteLedgerAction,
+  type Ledger
 } from '../stores/data'
 
 const showAddModal = ref(false)
 const showArchivedView = ref(false) // Toggle between active and archived
-const editingLedger = ref<any>(null)
+const editingLedger = ref<Ledger | null>(null)
 const newLedger = ref({ name: '', icon: '📒', color: '#22c55e' })
 const activeCategory = ref(emojiCategories[0]?.name || '')
 const isSubmitting = ref(false)
+const isSettingDefault = ref(false)
 
 const colorOptions = [
-  '#22c55e', '#3b82f6', '#f59e0b', '#ef4444', 
+  '#22c55e', '#3b82f6', '#f59e0b', '#ef4444',
   '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'
 ]
+
+function ledgerIconBg(color: string) {
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? `${color}20` : 'rgba(34, 197, 94, 0.12)'
+}
 
 // Computed ledger stats
 const ledgerStats = computed(() => {
@@ -46,7 +52,7 @@ function openAddModal() {
   showAddModal.value = true
 }
 
-function openEditModal(ledger: any) {
+function openEditModal(ledger: Ledger) {
   editingLedger.value = ledger
   newLedger.value = { name: ledger.name, icon: ledger.icon, color: ledger.color }
   activeCategory.value = emojiCategories[0]?.name || ''
@@ -54,79 +60,124 @@ function openEditModal(ledger: any) {
 }
 
 async function saveLedger() {
-  if (!newLedger.value.name.trim()) {
+  if (isSubmitting.value) return
+  const trimmedName = newLedger.value.name.trim()
+  if (!trimmedName) {
     alert('请输入账本名称')
     return
   }
-  
+
   isSubmitting.value = true
   try {
+    const payload = {
+      name: trimmedName,
+      icon: newLedger.value.icon,
+      color: newLedger.value.color,
+    }
     if (editingLedger.value) {
-      await updateLedger(editingLedger.value.id, newLedger.value)
+      await updateLedger(editingLedger.value.id, payload)
     } else {
       await addLedger({
-        ...newLedger.value,
-        is_default: activeLedgers.value.length === 0, // Should be based on active existence? Or just any.
+        ...payload,
+        is_default: !activeLedgers.value.some(l => l.is_default),
         is_archived: false
       })
     }
     showAddModal.value = false
-  } catch (e) {
+  } catch (e: any) {
     console.error(e)
-    alert('保存失败，请重试')
+    alert('保存失败: ' + (e?.message || '请重试'))
   } finally {
     isSubmitting.value = false
   }
 }
 
-async function setDefault(ledger: any) {
-  try {
-    // 先快照旧默认，再做本地更新（避免竞态）
-    const prevDefault = ledgers.value.find(l => l.is_default && l.id !== ledger.id)
+async function setDefault(ledger: Ledger) {
+  if (ledger.is_archived || ledger.is_default || isSettingDefault.value) return
+  isSettingDefault.value = true
 
-    // Optimistic update locally
-    ledgers.value.forEach(l => l.is_default = (l.id === ledger.id))
-    
-    // Server update
-    if (prevDefault) await updateLedger(prevDefault.id, { is_default: false })
+  // 快照当前所有默认账本 ID 以便失败回滚
+  const prevDefaultIds = ledgers.value.filter(l => l.is_default).map(l => l.id)
+  const clearedIds: string[] = []
+
+  try {
+    // 1. 先在服务端清除旧默认（满足部分唯一索引 UNIQUE(user_id) WHERE is_default）
+    for (const prevId of prevDefaultIds) {
+      if (prevId !== ledger.id) {
+        await updateLedger(prevId, { is_default: false })
+        clearedIds.push(prevId)
+      }
+    }
+
+    // 2. 设置新默认账本
     await updateLedger(ledger.id, { is_default: true })
-  } catch (e) {
+  } catch (e: any) {
     console.error(e)
-    alert('设置失败')
+    // 尽力回滚已清除的旧默认账本
+    for (const prevId of clearedIds) {
+      try {
+        await updateLedger(prevId, { is_default: true })
+      } catch (rollbackErr) {
+        console.error('Failed to rollback previous default ledger:', rollbackErr)
+      }
+    }
+    // 同步恢复本地快照状态
+    ledgers.value.forEach(l => {
+      l.is_default = prevDefaultIds.includes(l.id)
+    })
+    alert('设置默认账本失败，已恢复原默认状态: ' + (e?.message || '请重试'))
+  } finally {
+    isSettingDefault.value = false
   }
 }
 
-async function deleteLedger(ledger: any) {
-  console.log('[UI] Delete ledger clicked:', ledger.id, ledger.name)
+async function deleteLedger(ledger: Ledger) {
   if (!confirm(`确定要彻底删除"${ledger.name}"吗？这将无法恢复。`)) return
-  
+
   try {
-    console.log('[UI] Calling deleteLedgerAction...')
     await deleteLedgerAction(ledger.id)
-  } catch (e) {
+  } catch (e: any) {
     console.error(e)
-    alert('删除失败')
+    alert('删除失败: ' + (e?.message || '请重试'))
   }
 }
 
-async function archiveLedger(ledger: any) {
+async function archiveLedger(ledger: Ledger) {
+  if (isSubmitting.value) return
   if (!confirm(`确定要归档"${ledger.name}"吗？归档后可以在“已归档账本”中查看。`)) return
-  
+
+  isSubmitting.value = true
   try {
-    await updateLedger(ledger.id, { is_archived: true })
+    const wasDefault = ledger.is_default
+    await updateLedger(ledger.id, { is_archived: true, is_default: false })
+
+    // 若归档的是默认账本，自动顺延下一个未归档账本为默认
+    if (wasDefault) {
+      const nextDefault = ledgers.value.find(l => !l.is_archived && l.id !== ledger.id)
+      if (nextDefault) {
+        try {
+          await updateLedger(nextDefault.id, { is_default: true })
+        } catch (promoteErr) {
+          console.error('Failed to promote next default ledger:', promoteErr)
+        }
+      }
+    }
+
     showAddModal.value = false
-  } catch (e) {
+  } catch (e: any) {
     console.error(e)
-    alert('归档失败')
+    alert('归档失败: ' + (e?.message || '请重试'))
+  } finally {
+    isSubmitting.value = false
   }
 }
 
-async function restoreLedger(ledger: any) {
+async function restoreLedger(ledger: Ledger) {
   try {
     await updateLedger(ledger.id, { is_archived: false })
-  } catch (e) {
+  } catch (e: any) {
     console.error(e)
-    alert('恢复失败')
+    alert('恢复失败: ' + (e?.message || '请重试'))
   }
 }
 </script>
@@ -197,7 +248,7 @@ async function restoreLedger(ledger: any) {
 
         <div class="flex items-start justify-between">
           <div class="flex items-center gap-3">
-            <div class="w-12 h-12 rounded-xl flex items-center justify-center text-2xl" :style="{ backgroundColor: ledger.color + '20' }">
+            <div class="w-12 h-12 rounded-xl flex items-center justify-center text-2xl" :style="{ backgroundColor: ledgerIconBg(ledger.color) }">
               {{ ledger.icon }}
             </div>
             <div>
@@ -216,7 +267,7 @@ async function restoreLedger(ledger: any) {
                 </button>
             </template>
             <template v-else>
-                <button v-if="!ledger.is_default" @click="setDefault(ledger)" class="p-2 text-gray-400 hover:text-primary-500" title="设为默认">
+                <button v-if="!ledger.is_default" :disabled="isSettingDefault" @click="setDefault(ledger)" class="p-2 text-gray-400 hover:text-primary-500 disabled:opacity-50" title="设为默认">
                   <Check :size="16" />
                 </button>
                 <button @click="openEditModal(ledger)" class="p-2 text-gray-400 hover:text-primary-500" title="编辑">
@@ -315,17 +366,21 @@ async function restoreLedger(ledger: any) {
           </div>
           
           <div class="p-6 border-t border-gray-100 dark:border-slate-700 flex gap-3 flex-none bg-gray-50 dark:bg-slate-700/30 rounded-b-2xl">
-            <button 
-              v-if="editingLedger" 
-              @click="archiveLedger(editingLedger)" 
-              class="px-4 py-3 bg-gray-200 dark:bg-slate-600 text-gray-700 dark:text-slate-200 rounded-xl hover:bg-gray-300 dark:hover:bg-slate-500 transition-all font-medium flex items-center gap-2"
+            <button
+              v-if="editingLedger"
+              type="button"
+              :disabled="isSubmitting"
+              @click="archiveLedger(editingLedger)"
+              class="px-4 py-3 bg-gray-200 dark:bg-slate-600 text-gray-700 dark:text-slate-200 rounded-xl hover:bg-gray-300 dark:hover:bg-slate-500 disabled:opacity-50 transition-all font-medium flex items-center gap-2"
               title="归档后不显示在主列表，但保留数据"
             >
               <Archive :size="18" />
               <span class="hidden sm:inline">归档</span>
             </button>
-            <button @click="showAddModal = false" class="flex-1 py-3 bg-white dark:bg-slate-600 border border-gray-200 dark:border-slate-500 text-gray-700 dark:text-slate-200 rounded-xl hover:bg-gray-50 transition-all font-medium">取消</button>
-            <button @click="saveLedger" class="flex-1 py-3 bg-primary-500 text-white rounded-xl hover:bg-primary-600 transition-all shadow-md shadow-primary-500/30 font-medium">保存</button>
+            <button type="button" :disabled="isSubmitting" @click="showAddModal = false" class="flex-1 py-3 bg-white dark:bg-slate-600 border border-gray-200 dark:border-slate-500 text-gray-700 dark:text-slate-200 rounded-xl hover:bg-gray-50 disabled:opacity-50 transition-all font-medium">取消</button>
+            <button type="button" :disabled="isSubmitting" @click="saveLedger" class="flex-1 py-3 bg-primary-500 text-white rounded-xl hover:bg-primary-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-md shadow-primary-500/30 font-medium">
+              {{ isSubmitting ? '保存中...' : '保存' }}
+            </button>
           </div>
         </div>
       </div>

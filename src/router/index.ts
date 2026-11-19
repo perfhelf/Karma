@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { supabase } from '../lib/supabase'
-import { isDemoMode } from '../stores/data'
-import { verifyKarmaSession } from '../lib/session'
+import { isDemoMode, resetStore } from '../stores/data'
+import { isAuthorizationError, setSessionWarning, verifyKarmaSession } from '../lib/session'
 
 const routes = [
     {
@@ -45,6 +45,12 @@ const routes = [
         name: 'Login',
         component: () => import('../views/LoginView.vue'),
     },
+    {
+        path: '/:pathMatch(.*)*',
+        name: 'NotFound',
+        redirect: () => ({ name: 'Dashboard' }),
+        meta: { requiresAuth: true }
+    },
 ]
 
 const router = createRouter({
@@ -62,16 +68,36 @@ router.beforeEach(async (to) => {
 
         const { data: { session } } = await supabase.auth.getSession()
         if (!session) return { name: 'Login' }
-        try { await verifyKarmaSession() }
-        catch { await supabase.auth.signOut({ scope: 'local' }); return { name: 'Login' } }
+
+        try {
+            await verifyKarmaSession()
+        } catch (error) {
+            if (isAuthorizationError(error)) {
+                resetStore()
+                await supabase.auth.signOut({ scope: 'local' })
+                return { name: 'Login' }
+            }
+            console.warn('Transient session verification error:', error)
+            setSessionWarning('网络或授权验证服务暂时不可用，已保留当前会话，请稍后重试。')
+        }
     }
 
     // Check if user is already logged in and trying to access login page
     if (to.name === 'Login') {
+        if (isDemoMode.value) return
         const { data: { session } } = await supabase.auth.getSession()
         if (session) {
-            try { await verifyKarmaSession(); return { name: 'Dashboard' } }
-            catch { await supabase.auth.signOut({ scope: 'local' }) }
+            try {
+                await verifyKarmaSession()
+                return { name: 'Dashboard' }
+            } catch (error) {
+                if (isAuthorizationError(error)) {
+                    resetStore()
+                    await supabase.auth.signOut({ scope: 'local' })
+                } else {
+                    console.warn('Transient session check error on login route:', error)
+                }
+            }
         }
     }
 })

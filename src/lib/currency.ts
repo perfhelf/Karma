@@ -24,18 +24,35 @@ export function exchangeRate(source: string, target: string, rates: CurrencyRate
   const lookup = ratesByCode(rates)
   const sourceRate = lookup[source]
   const targetRate = lookup[target]
-  if (!sourceRate || !targetRate) throw new Error(`缺少 ${source} 或 ${target} 汇率`)
-  return sourceRate / targetRate
+  if (
+    sourceRate === undefined ||
+    targetRate === undefined ||
+    !Number.isFinite(sourceRate) ||
+    sourceRate <= 0 ||
+    !Number.isFinite(targetRate) ||
+    targetRate <= 0
+  ) {
+    throw new Error(`缺少 ${source} 或 ${target} 有效汇率`)
+  }
+  const rate = sourceRate / targetRate
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new Error(`无效的 ${source} 到 ${target} 汇率`)
+  }
+  return rate
 }
 
 
 export function exchangeRateMarketTimestamp(source: string, target: string, rates: CurrencyRate[]) {
   const relevant = source === target ? [source] : [source, target]
-  const timestamps = relevant.map(code => rates.find(rate => rate.currency_code === code)?.market_timestamp)
-  if (timestamps.some(value => !value)) return undefined
-  return timestamps.map(value => new Date(value!).getTime()).sort((a, b) => a - b)[0]
-    ? new Date(Math.min(...timestamps.map(value => new Date(value!).getTime()))).toISOString()
-    : undefined
+  const validTimes: number[] = []
+  for (const code of relevant) {
+    const value = rates.find(rate => rate.currency_code === code)?.market_timestamp
+    if (!value) continue
+    const ms = new Date(value).getTime()
+    if (Number.isFinite(ms)) validTimes.push(ms)
+  }
+  if (validTimes.length === 0) return undefined
+  return new Date(Math.min(...validTimes)).toISOString()
 }
 
 export function convertCurrency(amount: number, source: string, target: string, rates: CurrencyRate[]) {
@@ -44,16 +61,19 @@ export function convertCurrency(amount: number, source: string, target: string, 
 
 export function formatMoney(amount: number, currency: string) {
   if (!Number.isFinite(amount)) return '汇率缺失'
+  const normalized = Math.abs(amount) < 1e-9 ? 0 : amount
   try {
-    return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, maximumFractionDigits: ['JPY'].includes(currency) ? 0 : 2 }).format(amount)
+    return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, maximumFractionDigits: ['JPY'].includes(currency) ? 0 : 2 }).format(normalized)
   } catch {
-    return `${currency} ${amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+    return `${currency} ${normalized.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
   }
 }
 
 export function rateAgeStatus(updatedAt: string | undefined, now = new Date()) {
   if (!updatedAt) return 'unavailable' as const
-  const hours = (now.getTime() - new Date(updatedAt).getTime()) / 3_600_000
+  const updatedMs = new Date(updatedAt).getTime()
+  if (!Number.isFinite(updatedMs)) return 'unavailable' as const
+  const hours = (now.getTime() - updatedMs) / 3_600_000
   if (hours <= 20) return 'fresh' as const
   if (hours <= 48) return 'delayed' as const
   return 'stale' as const

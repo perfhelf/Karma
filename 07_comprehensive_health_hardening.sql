@@ -31,6 +31,56 @@ $$;
 REVOKE ALL ON FUNCTION public.karma_has_access() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.karma_has_access() TO authenticated, service_role;
 
+ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS usd_per_unit NUMERIC(24, 12);
+ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS source TEXT;
+ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS source_symbol TEXT;
+ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS market_timestamp TIMESTAMPTZ;
+
+-- Seed USD first (fallback 7.25 only when absent), then derive CNY from the existing valid USD anchor
+INSERT INTO public.exchange_rates (currency_code, rate_to_cny, usd_per_unit, source, source_symbol, market_timestamp, updated_at)
+VALUES ('USD', 7.25, 1, 'legacy_seed', 'USD', NOW(), NOW())
+ON CONFLICT (currency_code) DO NOTHING;
+
+WITH anchor AS (
+  SELECT COALESCE(
+    (
+      SELECT NULLIF(rate_to_cny, 0)
+      FROM public.exchange_rates
+      WHERE currency_code = 'USD' AND rate_to_cny > 0
+      LIMIT 1
+    ),
+    7.25
+  ) AS usd_to_cny
+)
+INSERT INTO public.exchange_rates (currency_code, rate_to_cny, usd_per_unit, source, source_symbol, market_timestamp, updated_at)
+SELECT 'CNY', 1, 1.0 / anchor.usd_to_cny, 'legacy_seed', 'CNY=X', NOW(), NOW()
+FROM anchor
+ON CONFLICT (currency_code) DO NOTHING;
+
+WITH anchor AS (
+  SELECT COALESCE(
+    (
+      SELECT NULLIF(rate_to_cny, 0)
+      FROM public.exchange_rates
+      WHERE currency_code = 'USD' AND rate_to_cny > 0
+      LIMIT 1
+    ),
+    7.25
+  ) AS usd_to_cny
+)
+UPDATE public.exchange_rates
+SET usd_per_unit = COALESCE(
+      usd_per_unit,
+      CASE
+        WHEN currency_code = 'USD' THEN 1
+        WHEN rate_to_cny > 0 THEN rate_to_cny / (SELECT usd_to_cny FROM anchor)
+        ELSE NULL
+      END
+    ),
+    source = COALESCE(source, 'legacy_seed'),
+    source_symbol = COALESCE(source_symbol, currency_code),
+    market_timestamp = COALESCE(market_timestamp, updated_at, NOW());
+
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS amount NUMERIC(20, 2);
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS original_amount NUMERIC(20, 2);
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS amount_base NUMERIC(20, 2);
@@ -38,54 +88,59 @@ ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS base_currency TEXT;
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS exchange_rate_to_base NUMERIC(20, 10);
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS exchange_rate_timestamp TIMESTAMPTZ;
 
+-- Backfill transaction snapshots using each user's user_settings.base_currency (fallback 'CNY')
+-- and the seeded/normalized exchange_rates table.
+WITH tx_backfill AS (
+  SELECT
+    tx.id,
+    COALESCE(tx.amount, tx.original_amount, tx.amount_base) AS next_amount,
+    COALESCE(tx.original_amount, tx.amount, tx.amount_base) AS next_original_amount,
+    COALESCE(NULLIF(tx.base_currency, ''), NULLIF(us.base_currency, ''), 'CNY') AS target_base,
+    CASE
+      WHEN tx.currency = COALESCE(NULLIF(tx.base_currency, ''), NULLIF(us.base_currency, ''), 'CNY') THEN 1::NUMERIC(20, 10)
+      WHEN src_rate.usd_per_unit > 0 AND dst_rate.usd_per_unit > 0 THEN (src_rate.usd_per_unit / dst_rate.usd_per_unit)::NUMERIC(20, 10)
+      WHEN COALESCE(NULLIF(tx.base_currency, ''), NULLIF(us.base_currency, ''), 'CNY') = 'CNY' AND src_rate.rate_to_cny > 0 THEN src_rate.rate_to_cny::NUMERIC(20, 10)
+      ELSE NULL
+    END AS derived_rate
+  FROM public.transactions AS tx
+  LEFT JOIN public.user_settings AS us ON us.user_id = tx.user_id
+  LEFT JOIN public.exchange_rates AS src_rate ON src_rate.currency_code = tx.currency
+  LEFT JOIN public.exchange_rates AS dst_rate
+    ON dst_rate.currency_code = COALESCE(NULLIF(tx.base_currency, ''), NULLIF(us.base_currency, ''), 'CNY')
+)
 UPDATE public.transactions AS tx
-SET amount = COALESCE(tx.amount, tx.original_amount, tx.amount_base),
-    original_amount = COALESCE(tx.original_amount, tx.amount, tx.amount_base),
+SET amount = tb.next_amount,
+    original_amount = tb.next_original_amount,
     amount_base = COALESCE(
       tx.amount_base,
       CASE
-        WHEN tx.currency = 'CNY' THEN COALESCE(tx.original_amount, tx.amount)
-        ELSE COALESCE(tx.original_amount, tx.amount) * (
-          SELECT rate.rate_to_cny FROM public.exchange_rates AS rate
-          WHERE rate.currency_code = tx.currency
-        )
+        WHEN tb.derived_rate IS NOT NULL THEN ROUND((tb.next_original_amount * tb.derived_rate)::NUMERIC, 2)
+        ELSE NULL
       END
     ),
-    base_currency = COALESCE(NULLIF(tx.base_currency, ''), CASE
-      WHEN tx.amount_base IS NOT NULL OR tx.currency = 'CNY' OR EXISTS (
-        SELECT 1 FROM public.exchange_rates AS rate WHERE rate.currency_code = tx.currency
-      ) THEN 'CNY'
-    END),
+    base_currency = COALESCE(
+      NULLIF(tx.base_currency, ''),
+      CASE
+        WHEN tx.amount_base IS NOT NULL OR tb.derived_rate IS NOT NULL THEN tb.target_base
+        ELSE NULL
+      END
+    ),
     exchange_rate_to_base = COALESCE(
       tx.exchange_rate_to_base,
       CASE
-        WHEN tx.currency = 'CNY' THEN 1
-        ELSE (SELECT rate.rate_to_cny FROM public.exchange_rates AS rate WHERE rate.currency_code = tx.currency)
+        WHEN tx.amount_base IS NOT NULL AND tb.next_original_amount > 0 THEN
+          CASE
+            WHEN tx.currency = tb.target_base THEN 1::NUMERIC(20, 10)
+            ELSE (tx.amount_base / tb.next_original_amount)::NUMERIC(20, 10)
+          END
+        ELSE tb.derived_rate
       END
-    );
+    )
+FROM tx_backfill AS tb
+WHERE tx.id = tb.id;
 
 -- New snapshot fields intentionally remain nullable during the migration-first rollout window.
 -- The old client writes only amount/currency; the new client safely falls back to those fields.
-
-ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS usd_per_unit NUMERIC(24, 12);
-ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS source TEXT;
-ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS source_symbol TEXT;
-ALTER TABLE public.exchange_rates ADD COLUMN IF NOT EXISTS market_timestamp TIMESTAMPTZ;
-
-WITH anchor AS (
-  SELECT COALESCE((SELECT rate_to_cny FROM public.exchange_rates WHERE currency_code = 'USD'), 7.25) AS usd_to_cny
-)
-UPDATE public.exchange_rates
-SET usd_per_unit = COALESCE(usd_per_unit, rate_to_cny / (SELECT usd_to_cny FROM anchor)),
-    source = COALESCE(source, 'legacy_seed'),
-    source_symbol = COALESCE(source_symbol, currency_code),
-    market_timestamp = COALESCE(market_timestamp, updated_at, NOW());
-
-INSERT INTO public.exchange_rates (currency_code, rate_to_cny, usd_per_unit, source, source_symbol, market_timestamp, updated_at)
-VALUES
-  ('USD', 7.25, 1, 'legacy_seed', 'USD', NOW(), NOW()),
-  ('CNY', 1, 1.0 / 7.25, 'legacy_seed', 'CNY=X', NOW(), NOW())
-ON CONFLICT (currency_code) DO NOTHING;
 
 CREATE OR REPLACE FUNCTION public.karma_delete_ledger(target_user_id UUID, target_ledger_id UUID)
 RETURNS VOID

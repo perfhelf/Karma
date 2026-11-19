@@ -15,6 +15,7 @@ const editingCategory = ref<any>(null)
 const newCategory = ref({ name: '', icon: '📁', parent_id: null as string | null })
 const activeCategory = ref(emojiCategories[0]?.name || '')
 const isSubmitting = ref(false)
+const deletingIds = ref<Set<string>>(new Set())
 
 // Expand state for parent categories
 const expandedCategories = ref<Set<string>>(new Set())
@@ -42,7 +43,9 @@ function openEditModal(cat: any) {
 }
 
 async function saveCategory() {
-  if (!newCategory.value.name.trim()) {
+  if (isSubmitting.value) return
+  const trimmedName = newCategory.value.name.trim()
+  if (!trimmedName) {
     alert('请输入分类名称')
     return
   }
@@ -51,13 +54,13 @@ async function saveCategory() {
   try {
     if (editingCategory.value) {
       await updateCategory(editingCategory.value.id, {
-        name: newCategory.value.name,
+        name: trimmedName,
         icon: newCategory.value.icon,
         parent_id: newCategory.value.parent_id
       })
     } else {
       await addCategory({
-        name: newCategory.value.name,
+        name: trimmedName,
         icon: newCategory.value.icon,
         parent_id: newCategory.value.parent_id
       })
@@ -65,25 +68,29 @@ async function saveCategory() {
     showAddModal.value = false
   } catch (e: any) {
     console.error(e)
-    alert('保存失败: ' + e.message)
+    alert('保存失败: ' + (e?.message || '请重试'))
   } finally {
     isSubmitting.value = false
   }
 }
 
 async function deleteCategory(cat: any) {
+  if (deletingIds.value.has(cat.id)) return
   const subs = getSubcategories(cat.id)
   if (subs.length > 0) {
     alert('请先删除该分类下的子分类')
     return
   }
   if (!confirm(`确定要删除"${cat.name}"吗？`)) return
-  
+
+  deletingIds.value.add(cat.id)
   try {
     await deleteCategoryAction(cat.id)
   } catch (e: any) {
     console.error(e)
-    alert('删除失败: ' + e.message)
+    alert('删除失败: ' + (e?.message || '请重试'))
+  } finally {
+    deletingIds.value.delete(cat.id)
   }
 }
 </script>
@@ -136,7 +143,7 @@ async function deleteCategory(cat: any) {
             <button @click="openEditModal(cat)" class="p-2 text-gray-400 hover:text-primary-500">
               <Edit2 :size="16" />
             </button>
-            <button @click="deleteCategory(cat)" class="p-2 text-gray-400 hover:text-red-500">
+            <button :disabled="deletingIds.has(cat.id)" @click="deleteCategory(cat)" class="p-2 text-gray-400 hover:text-red-500 disabled:opacity-50">
               <Trash2 :size="16" />
             </button>
           </div>
@@ -157,7 +164,7 @@ async function deleteCategory(cat: any) {
               <button @click="openEditModal(sub)" class="p-2 text-gray-400 hover:text-primary-500">
                 <Edit2 :size="14" />
               </button>
-              <button @click="deleteCategory(sub)" class="p-2 text-gray-400 hover:text-red-500">
+              <button :disabled="deletingIds.has(sub.id)" @click="deleteCategory(sub)" class="p-2 text-gray-400 hover:text-red-500 disabled:opacity-50">
                 <Trash2 :size="14" />
               </button>
             </div>
@@ -215,8 +222,8 @@ async function deleteCategory(cat: any) {
           </div>
           
           <div class="flex gap-3 mt-6">
-            <button @click="showAddModal = false" class="flex-1 py-3 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-300 rounded-xl hover:bg-gray-200 transition-all">取消</button>
-            <button @click="saveCategory" :disabled="isSubmitting" class="flex-1 py-3 bg-primary-500 text-white rounded-xl hover:bg-primary-600 transition-all disabled:opacity-50">
+            <button type="button" :disabled="isSubmitting" @click="showAddModal = false" class="flex-1 py-3 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-300 rounded-xl hover:bg-gray-200 disabled:opacity-50 transition-all">取消</button>
+            <button type="button" @click="saveCategory" :disabled="isSubmitting" class="flex-1 py-3 bg-primary-500 text-white rounded-xl hover:bg-primary-600 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
               {{ isSubmitting ? '保存中...' : '保存' }}
             </button>
           </div>

@@ -40,10 +40,10 @@
 ## ✨ 核心特性
 
 ### 1. 🧹 清洁算法 (The Clean Algorithm)
-这是 Karma 的灵魂所在。我们实现了一套严格的 **原子化删除协议 (Atomic Deletion Protocol)**。
-*   **斩草除根**: 当您删除一笔交易时，系统不仅是擦除数据库记录，而是触发同步销毁机制。
-*   **全链路净化**: 系统会首先定位并从 Cloudflare R2 对象存储中物理粉碎所有关联附件（发票、合同、凭证），确认无误后，才会允许数据库执行记录移除。
-*   **零残留**: 拒绝 "软删除"，拒绝 "孤儿文件"，确保存储空间的绝对纯净。
+这是 Karma 的灵魂所在。我们采用 **数据库优先（DB-First）、R2 事后清理 + Cron 孤儿回收** 的可靠销毁协议：
+*   **数据库权威先行**: 删除单笔账单、账本或注销 Karma 账号数据统一经由 `POST /api/cleanup`（服务端 `service_role` 事务 RPC `karma_delete_ledger` / `karma_cleanup_user_data`）优先完成数据库删除，彻底避免"附件已删但数据库回滚"造成的不可逆数据损坏，且始终保留共享的 Supabase Auth 用户与 `profiles`。
+*   **R2 事后清理**: 数据库确认删除后，服务端严格按用户命名空间（`karma/{userId}/...`）清理 Cloudflare R2 中对应附件；若遇短暂网络或存储波动，接口返回 `202` 与 `storageCleanupPending: true`，不影响用户数据一致性。
+*   **孤儿兜底回收**: 配合带鉴权的定时任务 `POST /api/cron/cleanup-orphan-images`，定期回收延迟失败或历史残留的孤儿附件，确保长期零残留。
 
 ### 2. 🗄️ 许可式插槽系统 (Permission Slot System)
 我们重新发明了附件管理交互，拒绝平庸的拖拽区。
@@ -93,12 +93,18 @@ npm install
 ```
 
 ### 3. 配置秘钥环境
-在根目录创建 `.env` 文件，填入您的云端凭证：
+在根目录创建 `.env` 文件，填入前端构建所需配置：
 ```env
 VITE_SUPABASE_URL=your_supabase_url
 VITE_SUPABASE_ANON_KEY=your_supabase_key
 R2_PUBLIC_DOMAIN=your_r2_domain
 ```
+
+在 Cloudflare Pages 环境变量（或本地 `.dev.vars`）中配置服务端密钥：
+*   `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`
+*   `R2_PUBLIC_DOMAIN` 及 R2 存储桶绑定 `IMG_BUCKET`
+*   `CRON_SECRET`：`/api/cron/*` 端点必填的 `X-Cron-Secret` 鉴权密钥
+*   `ADMIN_EMAILS`：可选，逗号分隔的管理员邮箱白名单（自动去除空白、大小写不敏感；未配置时默认兜底 `perfhelf@gmail.com`）。注：Supabase 数据库侧 RLS（`karma_has_access()` 与 `karma_authorized_users` 策略）默认匹配 `perfhelf@gmail.com`，如需新增数据库级直连管理员请同步调整 SQL 策略。
 
 ### 4. 启动观测站
 ```bash
@@ -122,13 +128,21 @@ npm run cf:deploy
 
 ### 数据库迁移
 
-部署新版应用前，必须在 Supabase SQL Editor 中人工审查并执行：
+部署新版应用前，必须在 Supabase SQL Editor 中人工审查并按场景执行对应脚本：
+
+*   **全新建库**：直接执行 `supabase_schema.sql` 即可（已完整收编 `02`–`08` 全部表结构、RPC、触发器、约束、索引与安全 RLS）。
+*   **既有库升级**：按顺序执行以下两个幂等迁移脚本（可安全重跑）：
 
 ```text
 07_comprehensive_health_hardening.sql
+08_security_and_integrity_hardening.sql
 ```
 
-应用未检测到该迁移时，危险删除操作会返回 `migration_required`，不会退回旧的不安全清理流程。该迁移不会删除共享的 Supabase Auth 用户。旧外币账单没有历史行情可恢复，只会使用迁移时已有汇率做估算；缺少汇率的记录保持未换算状态，不会按 1:1 伪造。
+说明：
+*   `07_comprehensive_health_hardening.sql`：建立隔离授权函数、清理 RPC、多币种汇率种子与快照回填（优先按 `user_settings.base_currency` 回填，兜底 `'CNY'`；先以有效 `USD.rate_to_cny` 反推 `CNY.usd_per_unit` 再回填交易）。
+*   `08_security_and_integrity_hardening.sql`：加固数据库层防线，包括 `transactions.attachments` 归属命名空间校验触发器（封堵伪造他人/外站 R2 key，同时在 `UPDATE` 时兼容保留已有历史 `karma/...` key）、跨用户外键归属校验、分类防自引用与环路触发器、账本默认/归档不变量与部分唯一索引、交易与汇率合法性 `CHECK` 约束、移除 `authenticated` 对 `ledgers`/`transactions` 的直接 `DELETE` 策略（统一收口至 `POST /api/cleanup`）、补齐分页与 GIN 索引以及 `profiles.updated_at` 自动更新触发器。
+*   应用未检测到清理 RPC 时，危险删除操作会返回 `migration_required`，不会退回旧的不安全清理流程。所有清理及管理员撤销/删除操作均不会删除共享的 Supabase Auth 用户与 `profiles`。旧外币账单没有历史行情可恢复，只会使用迁移时已有汇率做估算；缺少汇率的记录保持未换算状态，不会按 1:1 伪造。
+*   本项目附件全部托管于 Cloudflare R2，**严禁**创建公开的 Supabase Storage `karma` 桶（`06_verification_note.sql` 仅作纯注释归档说明）。
 
 ### 活汇率
 

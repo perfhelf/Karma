@@ -30,7 +30,7 @@ export async function authenticateUser(request: Request, env: Env): Promise<Auth
   return {
     supabase,
     user: { id: user.id, email: user.email, role: user.role },
-    isAdmin: isAdminEmail(user.email),
+    isAdmin: isAdminEmail(user.email, env.ADMIN_EMAILS),
   }
 }
 

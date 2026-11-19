@@ -1,48 +1,69 @@
-import { ref, watch, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 
 export type Theme = 'light' | 'dark' | 'auto'
 
-export function useTheme() {
-    // Safe localStorage access
-    const getStoredTheme = (): Theme | null => {
-        if (typeof window === 'undefined') return null
+function getStoredTheme(): Theme {
+    if (typeof window === 'undefined') return 'auto'
+    try {
+        const stored = localStorage.getItem('theme')
+        if (stored === 'light' || stored === 'dark' || stored === 'auto') {
+            return stored
+        }
+    } catch (e) {
+        console.warn('LocalStorage access denied', e)
+    }
+    return 'auto'
+}
+
+const theme = ref<Theme>(getStoredTheme())
+const systemPrefersDark = ref<boolean>(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        : false
+)
+
+const isDark = computed(() =>
+    theme.value === 'dark' || (theme.value === 'auto' && systemPrefersDark.value)
+)
+
+function applyTheme() {
+    if (typeof document === 'undefined') return
+    document.documentElement.classList.toggle('dark', isDark.value)
+}
+
+let initialized = false
+
+function ensureThemeInitialized() {
+    if (initialized || typeof window === 'undefined') return
+    initialized = true
+
+    if (typeof window.matchMedia === 'function') {
         try {
-            return localStorage.getItem('theme') as Theme
+            const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+            systemPrefersDark.value = mediaQuery.matches
+            mediaQuery.addEventListener('change', (event: MediaQueryListEvent) => {
+                systemPrefersDark.value = event.matches
+                if (theme.value === 'auto') applyTheme()
+            })
         } catch (e) {
-            console.warn('LocalStorage access denied', e)
-            return null
+            console.warn('Theme media query listener unavailable', e)
         }
     }
 
-    const theme = ref<Theme>(getStoredTheme() || 'auto')
-
-    function applyTheme() {
-        if (typeof window === 'undefined') return
-
-        const isDark =
-            theme.value === 'dark' ||
-            (theme.value === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-
-        document.documentElement.classList.toggle('dark', isDark)
-    }
-
-    // Watch for theme changes
     watch(theme, (newTheme) => {
         try {
             localStorage.setItem('theme', newTheme)
-        } catch { }
+        } catch (e) {
+            console.warn('LocalStorage write denied', e)
+        }
         applyTheme()
     })
 
-    // Listen to system changes if auto
-    onMounted(() => {
-        applyTheme()
-        try {
-            window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-                if (theme.value === 'auto') applyTheme()
-            })
-        } catch { }
-    })
+    applyTheme()
+}
+
+export function useTheme() {
+    ensureThemeInitialized()
 
     function toggleNext() {
         const modes: Theme[] = ['light', 'dark', 'auto']
@@ -52,6 +73,7 @@ export function useTheme() {
 
     return {
         theme,
+        isDark,
         toggleNext
     }
 }

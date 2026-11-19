@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "types": ["@cloudflare/workers-types", "node", "vite/client"],
+    "lib": ["ES2023", "WebWorker"],
+    "noEmit": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo"
+  },
+  "include": ["tests/**/*.ts", "vitest.config.ts"]
+}

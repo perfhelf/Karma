@@ -5,6 +5,7 @@ export class ApiError extends Error {
   status: number
   constructor(message: string, code = 'api_error', status = 500) {
     super(message)
+    this.name = 'ApiError'
     this.code = code
     this.status = status
   }
@@ -20,6 +21,12 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   const response = await fetch(path, { ...init, headers })
   const body = await response.json().catch(() => ({})) as Record<string, unknown>
-  if (!response.ok) throw new ApiError(String(body.error || `Request failed (${response.status})`), String(body.code || 'api_error'), response.status)
+  if (!response.ok) {
+    const message = typeof body.error === 'string' && body.error.trim()
+      ? body.error
+      : (typeof body.message === 'string' && body.message.trim() ? body.message : `Request failed (${response.status})`)
+    const code = typeof body.code === 'string' && body.code.trim() ? body.code : 'api_error'
+    throw new ApiError(message, code, response.status)
+  }
   return body as T
 }

@@ -1,35 +1,50 @@
 <script setup lang="ts">
 import { localDateKeyToIso, todayLocalDateKey } from '../lib/date'
+import { isAuthorizationError } from '../lib/session'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { 
-  Calendar, 
+import {
+  Calendar,
   X,
   ChevronDown,
   Upload,
   Plus,
   FileText
 } from 'lucide-vue-next'
-import { 
-  ledgers, 
-  categories, 
+import {
+  ledgers,
+  categories,
   parentCategories,
   currencies,
   exchangeRates,
+  baseCurrency,
   addTransaction
 } from '../stores/data'
 
 interface AttachmentSlot {
-  id: number // Unique ID for key
+  id: number // Monotonic unique ID
   file: File | null
 }
 
+const MAX_SLOTS = 10
+const MAX_FILE_BYTES = 10 * 1024 * 1024
+const ALLOWED_ATTACHMENT_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+])
+const ACCEPT_ATTACHMENT_ATTR = 'image/jpeg,image/png,image/webp,image/gif,application/pdf'
+
 const router = useRouter()
 const isSubmitting = ref(false)
+const userSelectedCurrency = ref(false)
+const userSelectedLedger = ref(false)
 
 const form = ref({
   amount: '',
-  currency: 'CNY',
+  currency: baseCurrency.value || 'CNY',
   date: todayLocalDateKey(),
   categoryId: '',
   subcategoryId: '',
@@ -39,15 +54,30 @@ const form = ref({
   type: 'expense' as 'expense' | 'income'
 })
 
-// Slot System State
-const slots = ref<AttachmentSlot[]>([
-  { id: Date.now(), file: null }
-])
-// fileInputs Ref: We use a function ref or direct access via index if bound?
-// In v-for, ref="fileInputs" creates an array.
-const fileInputs = ref<HTMLInputElement[]>([])
+// Sync default currency with user's base_currency until user manually changes it
+watch(baseCurrency, (newBase) => {
+  if (!userSelectedCurrency.value && newBase) {
+    form.value.currency = newBase
+  }
+}, { immediate: true })
 
-// Helper for previews — cached blob URLs to prevent memory leaks
+// Slot System State (monotonic ID avoids same-millisecond collisions)
+let nextSlotId = 1
+const slots = ref<AttachmentSlot[]>([
+  { id: nextSlotId++, file: null }
+])
+
+// Map slot.id -> HTMLInputElement (prevents index drift when removing slots)
+const fileInputMap = new Map<number, HTMLInputElement>()
+function setFileInputRef(slotId: number, el: unknown) {
+  if (el instanceof HTMLInputElement) {
+    fileInputMap.set(slotId, el)
+  } else {
+    fileInputMap.delete(slotId)
+  }
+}
+
+// Helper for previews — cached blob URLs with immediate revocation on slot removal/replacement
 const blobUrlCache = new Map<File, string>()
 function getObjectUrl(file: File): string {
   let url = blobUrlCache.get(file)
@@ -57,69 +87,113 @@ function getObjectUrl(file: File): string {
   }
   return url
 }
+
+function revokeFileUrlIfUnused(file: File | null) {
+  if (!file) return
+  if (slots.value.some(s => s.file === file)) return
+  const url = blobUrlCache.get(file)
+  if (url) {
+    URL.revokeObjectURL(url)
+    blobUrlCache.delete(file)
+  }
+}
+
 onBeforeUnmount(() => {
   blobUrlCache.forEach(url => URL.revokeObjectURL(url))
   blobUrlCache.clear()
+  fileInputMap.clear()
 })
-const MAX_SLOTS = 10
+
+function validateAttachment(file: File): string | null {
+  if (file.size <= 0) return '附件不能为空文件'
+  if (file.size > MAX_FILE_BYTES) return '附件不能超过 10 MB'
+  if (!ALLOWED_ATTACHMENT_TYPES.has(file.type)) {
+    return '仅支持 JPG、PNG、WebP、GIF 图片或 PDF 文件'
+  }
+  return null
+}
+
+function assignFileToSlot(slotId: number, file: File): boolean {
+  const validationError = validateAttachment(file)
+  if (validationError) {
+    alert(validationError)
+    return false
+  }
+  const slot = slots.value.find(s => s.id === slotId)
+  if (!slot) return false
+  const prevFile = slot.file
+  slot.file = file
+  revokeFileUrlIfUnused(prevFile)
+  return true
+}
 
 // Slot Management
 function addSlot() {
   if (slots.value.length < MAX_SLOTS) {
-    slots.value.push({ id: Date.now(), file: null })
+    slots.value.push({ id: nextSlotId++, file: null })
   }
 }
 
-function removeSlot(index: number) {
+function removeSlot(slotId: number) {
+  const idx = slots.value.findIndex(s => s.id === slotId)
+  if (idx === -1) return
+  const oldFile = slots.value[idx]?.file ?? null
   if (slots.value.length > 1) {
-    slots.value.splice(index, 1)
+    slots.value.splice(idx, 1)
+    fileInputMap.delete(slotId)
   } else if (slots.value[0]) {
     slots.value[0].file = null
   }
+  revokeFileUrlIfUnused(oldFile)
 }
 
-function triggerSlotInput(index: number) {
-  if (fileInputs.value[index]) {
-    fileInputs.value[index].click()
-  }
+function triggerSlotInput(slotId: number) {
+  fileInputMap.get(slotId)?.click()
 }
 
-function handleSlotFileChange(event: Event, index: number) {
+function handleSlotFileChange(event: Event, slotId: number) {
   const input = event.target as HTMLInputElement
-  if (input.files && input.files[0] && slots.value[index]) {
-    if (input.files[0].size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); input.value = ''; return }
-    slots.value[index].file = input.files[0]
-    input.value = '' // Reset
+  const file = input.files?.[0]
+  if (file) {
+    assignFileToSlot(slotId, file)
+  }
+  input.value = '' // Reset so selecting the same file again still fires change
+}
+
+function handleSlotDrop(event: DragEvent, slotId: number) {
+  const file = event.dataTransfer?.files?.[0]
+  if (file) {
+    assignFileToSlot(slotId, file)
   }
 }
 
-function handleSlotDrop(event: DragEvent, index: number) {
-  if (event.dataTransfer?.files && event.dataTransfer.files[0] && slots.value[index]) {
-    const file = event.dataTransfer.files[0]
-    // Filter type check
-    if (file.size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); return }
-    if (file.type.startsWith('image/') || file.type === 'application/pdf') {
-       slots.value[index].file = file
-    }
+function handleSlotPaste(event: ClipboardEvent, slotId: number) {
+  const file = event.clipboardData?.files?.[0]
+  if (file) {
+    event.preventDefault()
+    assignFileToSlot(slotId, file)
   }
 }
 
-function handleSlotPaste(event: ClipboardEvent, index: number) {
-  if (event.clipboardData && event.clipboardData.files.length > 0 && slots.value[index]) {
-    const file = event.clipboardData.files[0]
-    if (file && file.size > 10 * 1024 * 1024) { alert('附件不能超过 10 MB'); return }
-    if (file && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
-       event.preventDefault()
-       slots.value[index].file = file
-    }
-  }
-}
+// Active (unarchived) ledgers and default ledger selection (never pick archived ledger)
+const activeLedgers = computed(() => ledgers.value.filter(l => !l.is_archived))
+const defaultLedger = computed(() =>
+  activeLedgers.value.find(l => l.is_default) || activeLedgers.value[0] || null
+)
 
-// Set default ledger
-const defaultLedger = computed(() => ledgers.value.find(l => l.is_default))
-watch(defaultLedger, (newVal) => {
-  if (newVal && !form.value.ledgerId) {
-    form.value.ledgerId = newVal.id
+watch(activeLedgers, (list) => {
+  const hasCurrent = Boolean(form.value.ledgerId)
+  const currentStillActive = hasCurrent && list.some(l => l.id === form.value.ledgerId)
+  if (currentStillActive) return
+
+  if (hasCurrent && !currentStillActive) {
+    // Current ledger was archived or deleted; fall back to default active ledger
+    form.value.ledgerId = defaultLedger.value?.id || ''
+    return
+  }
+
+  if (!userSelectedLedger.value && defaultLedger.value) {
+    form.value.ledgerId = defaultLedger.value.id
   }
 }, { immediate: true })
 
@@ -133,8 +207,17 @@ watch(() => form.value.categoryId, () => {
 })
 
 async function handleSubmit() {
-  if (!form.value.amount || Number(form.value.amount) <= 0) {
-    alert('请填写金额')
+  if (isSubmitting.value) return
+  const parsedAmount = Number(form.value.amount)
+  if (!form.value.amount || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    alert('请填写大于 0 的有效金额')
+    return
+  }
+
+  // Ensure selected ledger is not archived
+  if (form.value.ledgerId && !activeLedgers.value.some(l => l.id === form.value.ledgerId)) {
+    alert('所选账本已归档或不存在，请重新选择账本')
+    form.value.ledgerId = defaultLedger.value?.id || ''
     return
   }
 
@@ -150,7 +233,7 @@ async function handleSubmit() {
     await addTransaction({
       ledger_id: form.value.ledgerId || null,
       category_id: finalCategoryId,
-      amount: parseFloat(form.value.amount),
+      amount: parsedAmount,
       currency: form.value.currency,
       type: form.value.type,
       description: form.value.description,
@@ -162,8 +245,14 @@ async function handleSubmit() {
   } catch (e: unknown) {
     console.error(e)
     const msg = String((e as any)?.message || '').toLowerCase()
-    if (msg.includes('refresh token') || msg.includes('not authenticated') || msg.includes('invalid jwt') || (e as any)?.__isAuthError) {
-      alert('登录已过期，请重新登录')
+    if (
+      isAuthorizationError(e) ||
+      msg.includes('refresh token') ||
+      msg.includes('not authenticated') ||
+      msg.includes('invalid jwt') ||
+      (e as any)?.__isAuthError
+    ) {
+      alert('登录已过期或授权已失效，请重新登录')
       router.push('/login')
     } else {
       alert('保存失败: ' + ((e as any)?.message || '未知错误'))
@@ -199,8 +288,8 @@ async function handleSubmit() {
         <div class="w-32">
           <label class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">币种</label>
           <div class="relative">
-            <select v-model="form.currency" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-gray-900 dark:text-white appearance-none cursor-pointer outline-hidden">
-              <option v-for="c in currencies" :key="c.code" :value="c.code" :disabled="!exchangeRates.some(rate => rate.currency_code === c.code)">{{ c.code }}</option>
+            <select v-model="form.currency" @change="userSelectedCurrency = true" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-gray-900 dark:text-white appearance-none cursor-pointer outline-hidden">
+              <option v-for="c in currencies" :key="c.code" :value="c.code" :disabled="c.code !== baseCurrency && !exchangeRates.some(rate => rate.currency_code === c.code)">{{ c.code }}</option>
             </select>
             <ChevronDown :size="16" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
           </div>
@@ -235,9 +324,9 @@ async function handleSubmit() {
       <div>
         <label class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">账本</label>
         <div class="relative">
-          <select v-model="form.ledgerId" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-gray-900 dark:text-white appearance-none cursor-pointer outline-hidden">
-            <option value="">总账户 (默认)</option>
-            <option v-for="ledger in ledgers.filter(l => !l.is_archived)" :key="ledger.id" :value="ledger.id">{{ ledger.icon || '📒' }} {{ ledger.name }}</option>
+          <select v-model="form.ledgerId" @change="userSelectedLedger = true" class="w-full px-4 py-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-gray-900 dark:text-white appearance-none cursor-pointer outline-hidden">
+            <option value="">未指定账本（总账户）</option>
+            <option v-for="ledger in activeLedgers" :key="ledger.id" :value="ledger.id">{{ ledger.icon || '📒' }} {{ ledger.name }}</option>
           </select>
           <ChevronDown :size="16" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
         </div>
@@ -268,30 +357,30 @@ async function handleSubmit() {
 
         <div class="space-y-4">
           <!-- Slot Loop -->
-          <div 
-             v-for="(slot, index) in slots" 
+          <div
+             v-for="slot in slots"
              :key="slot.id"
-             @paste="handleSlotPaste($event, index)"
+             @paste="handleSlotPaste($event, slot.id)"
              @dragover.prevent
-             @drop.prevent="handleSlotDrop($event, index)"
+             @drop.prevent="handleSlotDrop($event, slot.id)"
              class="group relative transition-all rounded-xl focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
              tabindex="0"
           >
              <!-- 1. FILLED STATE -->
-             <div 
-               v-if="slot.file" 
+             <div
+               v-if="slot.file"
                class="aspect-[3/1] sm:aspect-[4/1] bg-gray-100 dark:bg-slate-700 rounded-xl overflow-hidden border border-gray-200 dark:border-slate-600 flex items-center p-3 gap-4"
              >
                 <!-- Preview Thumbnail -->
                 <div class="w-16 h-16 shrink-0 rounded-lg overflow-hidden bg-white dark:bg-slate-600 border border-gray-200 dark:border-slate-500 flex items-center justify-center">
-                   <img 
-                      v-if="slot.file.type.startsWith('image/')" 
-                      :src="getObjectUrl(slot.file)" 
-                      class="w-full h-full object-cover" 
+                   <img
+                      v-if="slot.file.type.startsWith('image/')"
+                      :src="getObjectUrl(slot.file)"
+                      class="w-full h-full object-cover"
                    />
                    <FileText v-else :size="24" class="text-red-500" />
                 </div>
-                
+
                 <!-- Info -->
                 <div class="flex-1 min-w-0">
                   <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ slot.file.name }}</p>
@@ -299,9 +388,9 @@ async function handleSubmit() {
                 </div>
 
                 <!-- Delete Action -->
-                <button 
-                  type="button" 
-                  @click="removeSlot(index)"
+                <button
+                  type="button"
+                  @click="removeSlot(slot.id)"
                   class="p-2 bg-white dark:bg-slate-600 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-slate-500 rounded-lg transition-all"
                 >
                   <X :size="18" />
@@ -309,42 +398,41 @@ async function handleSubmit() {
              </div>
 
              <!-- 2. EMPTY STATE (The Big Box Logic) -->
-             <div 
-               v-else 
+             <div
+               v-else
                class="relative rounded-xl border-2 border-dashed border-gray-300 dark:border-slate-600 bg-gray-50 dark:bg-slate-700/30 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/10 transition-all py-8 flex flex-col items-center justify-center gap-2 cursor-text"
              >
                 <!-- Clickable Upload Button (Stops propagation) -->
-                <button 
+                <button
                   type="button"
-                  @click.stop="triggerSlotInput(index)"
+                  @click.stop="triggerSlotInput(slot.id)"
                   class="p-4 bg-white dark:bg-slate-600 rounded-full shadow-xs text-gray-400 hover:text-primary-500 hover:shadow-sm hover:scale-110 transition-all cursor-pointer z-10"
                 >
                   <Upload :size="24" />
                 </button>
                 <div class="text-center pointer-events-none">
                   <span class="block text-sm font-medium text-gray-500 dark:text-slate-400">点击按钮选择文件</span>
-                  <span class="block text-xs text-gray-400 mt-1">或在此处 Ctrl+V 粘贴</span>
+                  <span class="block text-xs text-gray-400 mt-1">支持 JPG/PNG/WebP/GIF/PDF，或 Ctrl+V 粘贴</span>
                 </div>
-                
+
                 <!-- Delete Empty Slot (Only if > 1) -->
-                <button 
+                <button
                   v-if="slots.length > 1"
                   type="button"
-                  @click.stop="removeSlot(index)"
+                  @click.stop="removeSlot(slot.id)"
                   class="absolute top-2 right-2 p-1.5 text-gray-300 hover:text-red-500 transition-colors z-20"
                 >
                   <X :size="16" />
                 </button>
              </div>
 
-             <!-- Hidden Input for this slot -->
-             <!-- Note: Ref array mapping -->
-             <input 
-               ref="fileInputs" 
-               type="file" 
-               accept="image/*,.pdf" 
-               @change="handleSlotFileChange($event, index)" 
-               class="hidden" 
+             <!-- Hidden Input mapped by slot.id -->
+             <input
+               :ref="(el) => setFileInputRef(slot.id, el)"
+               type="file"
+               :accept="ACCEPT_ATTACHMENT_ATTR"
+               @change="handleSlotFileChange($event, slot.id)"
+               class="hidden"
              />
           </div>
 

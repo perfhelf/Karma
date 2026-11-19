@@ -46,9 +46,9 @@ Karma runs entirely on the Edge. No servers to patch. No disks to fill up.
 - **Assets**: Cloudflare R2 (AWS S3 Compatible, Zero Egress Fees)
 
 ### 2. The Cleaning Algorithm (清洁算法) ✨
-We take "Data Ownership" seriously. Deleting an account isn't just a flag update.
-- **Physical Destruction**: When you delete a transaction or account, Karma recursively calls Cloudflare R2 to physically destroy every attached receipt image.
-- **No Residuals**: We ensure no "Orphan Data" is ever left behind in your storage buckets.
+We take "Data Ownership" seriously. Deleting a transaction, ledger, or account follows a **Database-First, Best-Effort R2 Cleanup + Cron Orphan Recovery** protocol:
+- **Authoritative DB Deletion First**: Destructive operations go through `POST /api/cleanup` using `service_role` transactional RPCs (`karma_delete_ledger`, `karma_cleanup_user_data`) so database state is always consistent and shared Supabase Auth accounts (`auth.users` / `profiles`) are preserved.
+- **Deferred R2 Recovery**: After database deletion succeeds, Karma cleans up owned `karma/{userId}/...` receipt objects in Cloudflare R2. If transient storage errors occur, the API returns `202` (`storageCleanupPending: true`) and `POST /api/cron/cleanup-orphan-images` recovers any residual orphan files.
 
 ### 3. Advanced Security & Isolation (分布式风控) 🛡️
 - **Dual-Factor Zombie Check**:
@@ -91,12 +91,17 @@ This project is a textbook example of the "Golden Triangle" stack:
    ```
 
 3. **Configure Environment**
-   Create a `.env` file in the root directory:
+   Create a `.env` file in the root directory for the frontend build:
    ```env
    VITE_SUPABASE_URL=your_supabase_url
    VITE_SUPABASE_ANON_KEY=your_supabase_key
    R2_PUBLIC_DOMAIN=your_r2_domain
    ```
+   Configure server-side secrets in Cloudflare Pages (or `.dev.vars` locally):
+   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `R2_PUBLIC_DOMAIN` and R2 binding `IMG_BUCKET`
+   - `CRON_SECRET`: required `X-Cron-Secret` header value for `/api/cron/*` endpoints
+   - `ADMIN_EMAILS`: optional comma-separated list of administrator emails (case-insensitive; defaults to `perfhelf@gmail.com` if omitted). Note: database-side RLS policies in SQL (`karma_has_access()` / `karma_authorized_users`) default to `perfhelf@gmail.com` unless updated in SQL.
 
 4. **Run Development Server**
    ```bash
@@ -118,10 +123,15 @@ This project is open-sourced under the [MIT License](LICENSE).
   Built with ❤️ by <b>perfhelf</b> (Xuebz Design)
 </p>
 
-## 2026 Health Hardening and Live FX Rates
+## 2026 Security, Integrity Hardening and Live FX Rates
 
-Before deploying this application version, review and manually apply `07_comprehensive_health_hardening.sql` in Supabase. Destructive cleanup APIs fail closed with `migration_required` when the migration is missing.
+Before deploying this application version, review and manually apply the database migrations in Supabase:
 
-Live delayed FX quotes are fetched server-side from a replaceable Yahoo Chart provider. Schedule `POST /api/cron/update-exchange-rates` at 00:05 and 12:05 Asia/Shanghai with the `X-Cron-Secret` header. The endpoint skips weekends, preserves the last valid quote on partial failures, and derives cross rates through a USD anchor.
+- **Brand-new database**: apply `supabase_schema.sql` alone (complete baseline incorporating migrations `02` through `08`).
+- **Existing database upgrade**: apply `07_comprehensive_health_hardening.sql` (if not yet applied), followed by `08_security_and_integrity_hardening.sql`. Both migrations are idempotent.
+
+Migration `08_security_and_integrity_hardening.sql` enforces database-layer attachment namespace validation (`karma/{userId}/...`), cross-user foreign key ownership and category cycle protection, ledger/transaction/exchange-rate integrity constraints, disables direct `authenticated` `DELETE` on `ledgers`/`transactions` (requiring `POST /api/cleanup`), and adds pagination/attachment indexes plus `profiles.updated_at` auto-update triggers. Destructive cleanup APIs fail closed with `migration_required` when cleanup RPCs are missing.
+
+Configure `CRON_SECRET` and `ADMIN_EMAILS` in Cloudflare Pages Functions environment settings before deployment. Live delayed FX quotes are fetched server-side from a replaceable Yahoo Chart provider. Schedule `POST /api/cron/update-exchange-rates` at 00:05 and 12:05 Asia/Shanghai with the `X-Cron-Secret` header. The endpoint skips weekends, preserves the last valid quote on partial failures, and derives cross rates through a USD anchor.
 
 See `README_CN.md` for the complete migration, cron, security, and verification instructions.

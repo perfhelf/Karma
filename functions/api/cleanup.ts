@@ -1,12 +1,21 @@
 import type { Env } from '../_lib/types'
-import { apiError, apiSuccess, emptyOptionsResponse, errorMessage, methodNotAllowed, readJsonBody } from '../_lib/http'
-import { authenticateUser, requireUser } from '../_lib/supabase'
-import { cleanupAccount, cleanupLedger, cleanupTransaction } from '../_lib/cleanup'
+import {
+  InvalidJsonBodyError,
+  apiError,
+  apiSuccess,
+  emptyOptionsResponse,
+  errorMessage,
+  isValidUuid,
+  methodNotAllowed,
+  readJsonBody,
+} from '../_lib/http'
+import { requireUser } from '../_lib/supabase'
+import { CleanupError, cleanupAccount, cleanupLedger, cleanupTransaction } from '../_lib/cleanup'
 
 interface CleanupBody {
-  action?: 'transaction' | 'ledger' | 'account' | 'reset'
-  transactionId?: string
-  ledgerId?: string
+  action?: unknown
+  transactionId?: unknown
+  ledgerId?: unknown
 }
 
 export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
@@ -14,29 +23,32 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
   if (request.method === 'OPTIONS') return emptyOptionsResponse(request, methods)
   if (request.method !== 'POST') return methodNotAllowed(request, methods)
 
-  const body = await readJsonBody<CleanupBody>(request)
-  const identity = await authenticateUser(request, env)
-  if ('error' in identity) return apiError(request, identity.code, identity.error, identity.status, methods)
-
   try {
-    let result: { deleted: number; failed: string[] }
-    if (body.action === 'account') {
-      result = await cleanupAccount(env, identity.supabase, identity.user.id, !identity.isAdmin)
-    } else {
-      const auth = await requireUser(request, env)
-      if ('error' in auth) return apiError(request, auth.code, auth.error, auth.status, methods)
+    const auth = await requireUser(request, env)
+    if ('error' in auth) return apiError(request, auth.code, auth.error, auth.status, methods)
 
-      if (body.action === 'transaction' && body.transactionId) {
-        result = await cleanupTransaction(env, auth.supabase, auth.user.id, body.transactionId)
-      } else if (body.action === 'ledger' && body.ledgerId) {
-        result = await cleanupLedger(env, auth.supabase, auth.user.id, body.ledgerId)
-      } else if (body.action === 'reset' && auth.isAdmin) {
-        result = await cleanupAccount(env, auth.supabase, auth.user.id, false)
-      } else if (body.action === 'reset') {
-        return apiError(request, 'admin_required', 'Only an administrator can reset without revoking Karma access', 403, methods)
-      } else {
-        return apiError(request, 'invalid_cleanup_request', 'A valid cleanup action and identifier are required', 400, methods)
+    const body = await readJsonBody<CleanupBody>(request)
+    let result: { deleted: number; failed: string[] }
+
+    if (body.action === 'account') {
+      result = await cleanupAccount(env, auth.supabase, auth.user.id, !auth.isAdmin)
+    } else if (body.action === 'transaction') {
+      if (!isValidUuid(body.transactionId)) {
+        return apiError(request, 'invalid_transaction_id', 'A valid transactionId UUID is required', 400, methods)
       }
+      result = await cleanupTransaction(env, auth.supabase, auth.user.id, body.transactionId)
+    } else if (body.action === 'ledger') {
+      if (!isValidUuid(body.ledgerId)) {
+        return apiError(request, 'invalid_ledger_id', 'A valid ledgerId UUID is required', 400, methods)
+      }
+      result = await cleanupLedger(env, auth.supabase, auth.user.id, body.ledgerId)
+    } else if (body.action === 'reset') {
+      if (!auth.isAdmin) {
+        return apiError(request, 'admin_required', 'Only an administrator can reset without revoking Karma access', 403, methods)
+      }
+      result = await cleanupAccount(env, auth.supabase, auth.user.id, false)
+    } else {
+      return apiError(request, 'invalid_cleanup_request', 'A valid cleanup action and identifier are required', 400, methods)
     }
 
     const pending = result.failed.length > 0
@@ -48,6 +60,12 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
       storageFailed: result.failed.length,
     }, pending ? 202 : 200, methods)
   } catch (error) {
+    if (error instanceof InvalidJsonBodyError) {
+      return apiError(request, error.code, error.message, error.status, methods)
+    }
+    if (error instanceof CleanupError) {
+      return apiError(request, error.code, error.message, error.status, methods)
+    }
     if (errorMessage(error) === 'migration_required') {
       return apiError(request, 'migration_required', 'Database hardening migration 07 must be applied before cleanup', 503, methods)
     }

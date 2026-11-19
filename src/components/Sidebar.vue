@@ -3,8 +3,9 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { LayoutDashboard, Receipt, FolderTree, BookOpen, Settings, Plus, Moon, Sun, Monitor, LogOut, X } from 'lucide-vue-next'
 import { useTheme } from '../composables/useTheme'
 import { supabase } from '../lib/supabase'
+import { resetStore } from '../stores/data'
 
-const props = defineProps<{
+defineProps<{
   isMobileOpen?: boolean
 }>()
 
@@ -23,8 +24,13 @@ const navItems = [
 ]
 
 async function handleLogout() {
-  await supabase.auth.signOut({ scope: 'local' })
-  router.push('/login')
+  resetStore()
+  try {
+    await supabase.auth.signOut({ scope: 'local' })
+  } finally {
+    emit('close')
+    await router.push('/login')
+  }
 }
 </script>
 

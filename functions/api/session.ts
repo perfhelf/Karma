@@ -7,12 +7,17 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
   if (request.method === 'OPTIONS') return emptyOptionsResponse(request, methods)
   if (request.method !== 'GET') return methodNotAllowed(request, methods)
 
-  const auth = await requireUser(request, env)
-  if ('error' in auth) return apiError(request, auth.code, auth.error, auth.status, methods)
+  try {
+    const auth = await requireUser(request, env)
+    if ('error' in auth) return apiError(request, auth.code, auth.error, auth.status, methods)
 
-  return apiSuccess(request, {
-    user: auth.user,
-    isAdmin: auth.isAdmin,
-    authorizationExpiresAt: auth.authorizationExpiresAt,
-  }, 200, methods)
+    return apiSuccess(request, {
+      user: auth.user,
+      isAdmin: auth.isAdmin,
+      authorizationExpiresAt: auth.authorizationExpiresAt,
+    }, 200, methods)
+  } catch (error) {
+    console.error('Session verification error:', error)
+    return apiError(request, 'session_check_failed', 'Unable to verify session', 500, methods)
+  }
 }

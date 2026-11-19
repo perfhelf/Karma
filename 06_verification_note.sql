@@ -1,45 +1,48 @@
--- Karma: Storage Bucket Setup
--- Ensure 'karma' bucket exists and has correct policies
-
--- 1. Create Bucket (if not exists)
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('karma', 'karma', true)
-ON CONFLICT (id) DO NOTHING;
-
--- 2. Storage Policies
--- Allow Authenticated Users to Upload
-CREATE POLICY "Allow authenticated uploads"
-ON storage.objects
-FOR INSERT
-TO authenticated
-WITH CHECK (bucket_id = 'karma');
-
--- Allow Authenticated Users to Update their own files (if needed, or just strict)
--- (Simplification: Allow all auth users to update/delete for now, or match by UUID in name?)
--- Better: usually we store user_id in path like `karma/{user_id}/...` or generic.
--- Our current code implementation: `folder` param in `uploadFileToR2` appends but data.ts uses generic key?
--- The R2 integration in this project seems custom (via /api/r2-upload). 
--- WAIT: The code uses `/api/r2-upload` (Next.js API calling R2 directly).
--- It does NOT use Supabase Storage (storage.objects).
--- So this SQL for Supabase Storage is WRONG/UNUSED if we use Cloudflare R2 directly.
-
--- Checking data.ts:
--- export async function uploadFileToR2(file: File) { ... fetch('/api/r2-upload') ... }
-
--- so NO Supabase Storage SQL needed.
--- Historical note: direct client calls to `/api/r2-delete` were replaced in July 2026.
--- Destructive workflows now use `/api/cleanup`, complete database deletion first,
--- and leave failed R2 cleanup to the authenticated orphan-recovery job.
--- Verification: DOES `handleDeleteAllData` actually iterate all files?
--- It queries `transactions` table for `attachments`.
--- If we delete `transactions` first, we lose the keys.
--- The code in `SettingsView.vue` properly does: 1. Fetch keys. 2. Delete R2. 3. Delete DB.
--- So verify order:
--- SettingsView.vue:
--- // Step 1: Fetch all attachment keys
--- // Step 2: Delete from R2
--- // Step 3: Delete DB Records
--- This ORDER IS CORRECT.
-
--- CONCLUSION: No extra Storage SQL needed.
--- However, we should double check if there are any other tables.
+-- ============================================================================
+-- Karma: Storage Architecture Verification Note (COMMENT-ONLY / DO NOT RUN)
+-- ============================================================================
+--
+-- [SECURITY WARNING]
+-- Karma stores ALL attachments exclusively in Cloudflare R2 under user-namespaced
+-- keys (`karma/{userId}/...`) via Cloudflare Pages Functions (`/api/r2-upload`).
+--
+-- DO NOT create a public `karma` Supabase Storage bucket or grant broad
+-- `authenticated` upload policies on `storage.objects`! Doing so on a shared
+-- Supabase Auth project would allow ANY authenticated user from any app to
+-- upload arbitrary public files into Supabase Storage.
+--
+-- The legacy Supabase Storage statements below are intentionally commented out
+-- and preserved solely as historical context:
+--
+--   -- DO NOT ENABLE:
+--   -- INSERT INTO storage.buckets (id, name, public)
+--   -- VALUES ('karma', 'karma', true)
+--   -- ON CONFLICT (id) DO NOTHING;
+--   --
+--   -- CREATE POLICY "Allow authenticated uploads"
+--   -- ON storage.objects
+--   -- FOR INSERT
+--   -- TO authenticated
+--   -- WITH CHECK (bucket_id = 'karma');
+--
+-- ============================================================================
+-- Deletion Architecture Verification Note (DB-First + Deferred R2 Recovery)
+-- ============================================================================
+--
+-- 1. Upload flow:
+--    Client calls `POST /api/r2-upload` (authenticated + Karma-authorized),
+--    which validates MIME/magic bytes/size and writes to R2 under `karma/{userId}/...`.
+--
+-- 2. Destructive cleanup flow (`POST /api/cleanup` & `PATCH/DELETE /api/admin-users`):
+--    - Step 1: Server collects candidate `karma/` attachment keys belonging to the
+--      target user (ordered deterministically by transaction `id`).
+--    - Step 2: Server performs authoritative database deletion FIRST via
+--      `service_role` (`transactions` delete or `karma_delete_ledger` /
+--      `karma_cleanup_user_data` RPCs). Shared `auth.users` and `profiles` are preserved.
+--    - Step 3: Server performs best-effort Cloudflare R2 deletion AFTER DB deletion
+--      succeeds. Any failed R2 deletions return `202` with `storageCleanupPending: true`
+--      and are recovered by the authenticated Cron job `POST /api/cron/cleanup-orphan-images`.
+--
+-- 3. Direct client `DELETE` on `public.ledgers` and `public.transactions` is disabled
+--    in Migration 08 (`08_security_and_integrity_hardening.sql`) so clients cannot
+--    bypass `/api/cleanup` or leave orphaned R2 attachments.

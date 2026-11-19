@@ -5,7 +5,7 @@ export interface Env {
   SUPABASE_URL?: string
   SUPABASE_SERVICE_ROLE_KEY?: string
   R2_PUBLIC_DOMAIN?: string
-  R2_BUCKET_NAME?: string
+  ADMIN_EMAILS?: string
   CRON_SECRET?: string
   IMG_BUCKET?: R2Bucket
 }

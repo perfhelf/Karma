@@ -7,13 +7,13 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
   const methods = 'POST'
   if (request.method !== 'POST') return methodNotAllowed(request, methods)
 
-  const cron = requireCronSecret(request, env.CRON_SECRET)
-  if (!cron.ok) return apiError(request, cron.code, cron.error, cron.status, methods)
-
-  const now = new Date()
-  if (isShanghaiWeekend(now)) return apiSuccess(request, { skipped: true, reason: 'market_weekend' }, 200, methods)
-
   try {
+    const cron = await requireCronSecret(request, env.CRON_SECRET)
+    if (!cron.ok) return apiError(request, cron.code, cron.error, cron.status, methods)
+
+    const now = new Date()
+    if (isShanghaiWeekend(now)) return apiSuccess(request, { skipped: true, reason: 'market_weekend' }, 200, methods)
+
     const supabase = createSupabaseAdmin(env)
     if (!await shouldRefreshRates(supabase, now)) {
       return apiSuccess(request, { skipped: true, reason: 'recently_updated' }, 200, methods)
@@ -27,6 +27,6 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
     }, result.failed.length ? 207 : 200, methods)
   } catch (error) {
     console.error('Exchange rate refresh failed:', error)
-    return apiError(request, 'exchange_rate_refresh_failed', error instanceof Error ? error.message : String(error), 502, methods)
+    return apiError(request, 'exchange_rate_refresh_failed', 'Exchange rate refresh failed', 502, methods)
   }
 }

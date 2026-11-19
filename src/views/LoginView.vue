@@ -2,8 +2,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '../lib/supabase'
-import { isDemoMode, fetchInitialData } from '../stores/data'
-import { verifyKarmaSession } from '../lib/session'
+import { isDemoMode, fetchInitialData, resetStore } from '../stores/data'
+import { clearKarmaSession, isAuthorizationError, verifyKarmaSession } from '../lib/session'
 import { ApiError } from '../lib/api'
 
 const router = useRouter()
@@ -14,6 +14,7 @@ const isLoading = ref(false)
 const error = ref('')
 
 async function handleLogin() {
+  if (isLoading.value) return
   if (!email.value || !password.value) {
     error.value = '请输入邮箱和密码'
     return
@@ -22,9 +23,14 @@ async function handleLogin() {
   isLoading.value = true
   error.value = ''
 
+  // 清除旧的演示模式或历史会话状态，确保真实登录绝不落入内存假库
+  isDemoMode.value = false
+  clearKarmaSession()
+  resetStore()
+
   try {
     const { data, error: authError } = await supabase.auth.signInWithPassword({
-      email: email.value,
+      email: email.value.trim(),
       password: password.value,
     })
 
@@ -36,23 +42,48 @@ async function handleLogin() {
     if (data.user) {
       try {
         await verifyKarmaSession()
+      } catch (accessError) {
+        await supabase.auth.signOut({ scope: 'local' })
+        clearKarmaSession()
+        resetStore()
+        if (isAuthorizationError(accessError)) {
+          error.value = accessError instanceof ApiError && accessError.code === 'authorization_expired'
+            ? '⛔ 授权期已到，请联系管理员续约'
+            : '⛔ 您的账号尚未获得授权，请联系管理员'
+        } else {
+          error.value = '验证服务暂时不可用或网络异常，请稍后重试'
+        }
+        return
+      }
+
+      try {
         await supabase.from('profiles').upsert({
           id: data.user.id,
           last_active_at: new Date().toISOString(),
           last_active_site_origin: window.location.origin,
           email: data.user.email,
         }, { onConflict: 'id' })
-        await fetchInitialData(true)
-        router.push('/')
-      } catch (accessError) {
-        await supabase.auth.signOut({ scope: 'local' })
-        error.value = accessError instanceof ApiError
-          ? (accessError.code === 'authorization_expired' ? '⛔ 授权期已到，请联系管理员续约' : '⛔ 您的账号尚未获得授权，请联系管理员')
-          : '无法验证 Karma 授权，请稍后重试'
+      } catch (profileError) {
+        console.warn('Profile sync warning:', profileError)
       }
+
+      try {
+        await fetchInitialData(true)
+      } catch (dataError) {
+        console.error('Failed to load initial data after login:', dataError)
+        await supabase.auth.signOut({ scope: 'local' })
+        clearKarmaSession()
+        resetStore()
+        error.value = isAuthorizationError(dataError)
+          ? '⛔ 您的账号尚未获得授权，请联系管理员'
+          : '验证服务暂时不可用或网络异常，请稍后重试'
+        return
+      }
+
+      router.push('/')
     }
   } catch (e) {
-    error.value = '登录失败，请重试'
+    error.value = '验证服务暂时不可用或网络异常，请稍后重试'
     console.error(e)
   } finally {
     isLoading.value = false
@@ -60,9 +91,23 @@ async function handleLogin() {
 }
 
 async function handleDemoLogin() {
+  if (isLoading.value) return
+  isLoading.value = true
+  error.value = ''
+  try {
+    clearKarmaSession()
+    resetStore()
     isDemoMode.value = true
-    await fetchInitialData()
+    await fetchInitialData(true)
     router.push('/')
+  } catch (e) {
+    isDemoMode.value = false
+    resetStore()
+    error.value = '演示模式启动失败，请重试'
+    console.error(e)
+  } finally {
+    isLoading.value = false
+  }
 }
 </script>
 
@@ -146,8 +191,9 @@ async function handleDemoLogin() {
 
                 <button
                 type="button"
+                :disabled="isLoading"
                 @click="handleDemoLogin"
-                class="w-full py-3 bg-white dark:bg-slate-700 hover:bg-gray-50 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 font-bold rounded-xl border-2 border-dashed border-gray-300 dark:border-slate-500 transition-all font-medium"
+                class="w-full py-3 bg-white dark:bg-slate-700 hover:bg-gray-50 dark:hover:bg-slate-600 disabled:opacity-50 text-gray-700 dark:text-gray-200 font-bold rounded-xl border-2 border-dashed border-gray-300 dark:border-slate-500 transition-all font-medium"
                 >
                 👋 访客试用 (Guest Demo)
                 </button>

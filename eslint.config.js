@@ -10,17 +10,30 @@ export default tseslint.config(
   ...pluginVue.configs['flat/essential'],
   {
     files: ['**/*.ts', '**/*.vue'],
-    languageOptions: { globals: { ...globals.browser, ...globals.node }, parserOptions: { parser: tseslint.parser } },
+    languageOptions: { parserOptions: { parser: tseslint.parser } },
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
       'no-unused-vars': 'off',
-      'no-empty': 'off',
       'no-useless-assignment': 'off',
       'vue/multi-word-component-names': 'off',
       'vue/no-v-html': 'error',
     },
   },
-  { files: ['**/*.vue'], rules: { '@typescript-eslint/no-unused-vars': 'off' } },
-  { files: ['functions/**/*.ts'], languageOptions: { globals: { ...globals.worker } } },
+  {
+    files: ['src/**/*.ts', 'src/**/*.vue'],
+    languageOptions: { globals: { ...globals.browser } },
+  },
+  {
+    files: ['functions/**/*.ts'],
+    languageOptions: { globals: { ...globals.worker } },
+  },
+  {
+    files: ['tests/**/*.ts'],
+    languageOptions: { globals: { ...globals.node, ...globals.worker } },
+  },
+  {
+    files: ['vite.config.ts', 'vitest.config.ts', 'eslint.config.js'],
+    languageOptions: { globals: { ...globals.node } },
+  },
 )
