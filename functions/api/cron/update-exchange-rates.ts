@@ -18,9 +18,12 @@ export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
     if (!await shouldRefreshRates(supabase, now)) {
       return apiSuccess(request, { skipped: true, reason: 'recently_updated' }, 200, methods)
     }
-    const result = await refreshExchangeRates(supabase, now)
+    const result = await refreshExchangeRates(supabase, now, { bucket: env.IMG_BUCKET })
     return apiSuccess(request, {
       updated: result.updated,
+      written: result.written,
+      skippedDbWrite: result.skippedDbWrite,
+      r2Synced: result.r2Synced,
       failed: result.failed.map(item => item.currency),
       partial: result.failed.length > 0,
       refreshedAt: now.toISOString(),

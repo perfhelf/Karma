@@ -406,6 +406,23 @@ async function fetchPaged<T>(
     return rows
 }
 
+async function fetchExchangeRates(): Promise<CurrencyRate[]> {
+    try {
+        const response = await fetch('/api/exchange-rates', {
+            headers: { Accept: 'application/json' },
+        })
+        if (response.ok) {
+            const payload = await response.json().catch(() => null) as { rates?: unknown } | null
+            if (Array.isArray(payload?.rates) && payload.rates.length > 0) {
+                return payload.rates as CurrencyRate[]
+            }
+        }
+    } catch (endpointError) {
+        console.warn('Exchange rates edge endpoint unavailable, falling back to Supabase:', endpointError)
+    }
+    return fetchPaged<CurrencyRate>('exchange_rates', undefined, true)
+}
+
 export async function fetchInitialData(force = false): Promise<void> {
     const modeMatches = isDemoMode.value ? loadedUserId === '__demo__' : loadedUserId !== '__demo__'
 
@@ -450,7 +467,7 @@ export async function fetchInitialData(force = false): Promise<void> {
                 fetchPaged<Ledger>('ledgers', { column: 'created_at', ascending: true }, true),
                 fetchPaged<Category>('categories', undefined, true),
                 fetchPaged<Transaction>('transactions', { column: 'transaction_date', ascending: false }, false),
-                fetchPaged<CurrencyRate>('exchange_rates', undefined, true),
+                fetchExchangeRates(),
                 supabase.from('user_settings').select('base_currency').eq('user_id', user.id).maybeSingle(),
             ])
 
